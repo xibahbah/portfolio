@@ -2,9 +2,24 @@ import { GPU } from './gpu.js';
 import { Fluid } from './fluid.js';
 import { FLUID, VIEW } from './config.js';
 
+import { Print, paperLayout } from './print.js';
+
 const canvas = document.querySelector('#tray');
 const gpu = new GPU(canvas);
 const fluid = new Fluid(gpu, canvas.clientWidth, canvas.clientHeight);
+const print = new Print(gpu);
+const original = new Image();
+original.src = 'website/1.png';
+await original.decode();
+const scale = Math.min(1, VIEW.maxPhotoSide / Math.max(original.naturalWidth, original.naturalHeight));
+const bitmap = await createImageBitmap(original, {
+  resizeWidth: Math.round(original.naturalWidth * scale),
+  resizeHeight: Math.round(original.naturalHeight * scale),
+  resizeQuality: 'high'
+});
+print.setPhoto(bitmap);
+bitmap.close();
+print.setSheet();
 let previous = null;
 let time = 0;
 let pointer = null;
@@ -22,7 +37,9 @@ function frame(now) {
   time += elapsed;
   fluid.openingPour(time);
   fluid.step(Math.min(elapsed, FLUID.maxTimeStep));
-  fluid.debugDraw();
+  const layout = paperLayout(canvas.clientWidth, canvas.clientHeight, original.naturalWidth, original.naturalHeight);
+  print.develop(fluid.dye.read.texture, Math.min(elapsed, FLUID.maxTimeStep), layout);
+  print.draw(fluid.dye.read.texture, layout, { time });
   requestAnimationFrame(frame);
 }
 

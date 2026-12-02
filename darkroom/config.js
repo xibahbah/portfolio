@@ -27,3 +27,20 @@ export const VIEW = {
   maxPhotoSide: 2048,
   mobileWidth: 700
 };
+export const PRINT = {
+  stateLongSide: 1024,
+  paperHeight: 0.88,
+  maxPaperWidth: 0.94,
+  border: 0.035,
+  developmentRate: 0.25,
+  luminance: [0.2126, 0.7152, 0.0722],
+  thresholdRange: 0.6,
+  noiseFrequency: 3,
+  noiseAmplitude: 0.1,
+  toneWidth: 0.4,
+  safelight: [1, 0.08, 0.02],
+  lightPosition: [0.85, 0.15],
+  falloff: 6,
+  paperGamma: 1.1,
+  trayLuminance: 0.05
+};

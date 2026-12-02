@@ -1,0 +1,160 @@
+import { PRINT } from './config.js';
+
+// Coordinates for both the shader and the full-resolution DOM photograph.
+export function paperLayout(width, height, photoWidth, photoHeight, slide = 0) {
+  const aspect = photoWidth / photoHeight;
+  const inset = PRINT.border;
+  const heightPerWidth = (1 - 2 * inset) / aspect + 2 * inset;
+  const paperWidth = Math.min(height * PRINT.paperHeight / heightPerWidth, width * PRINT.maxPaperWidth);
+  const paperHeight = paperWidth * heightPerWidth;
+  const border = paperWidth * inset;
+  const x = (width - paperWidth) / 2 + slide * (width + paperWidth) / 2;
+  const y = (height - paperHeight) / 2;
+  return {
+    width, height,
+    paper: { x, y, width: paperWidth, height: paperHeight },
+    photo: { x: x + border, y: y + border, width: paperWidth - 2 * border, height: paperHeight - 2 * border }
+  };
+}
+
+// Convert top-left CSS rectangles to bottom-left WebGL UV rectangles.
+function uvRect(rect, layout) {
+  return [rect.x / layout.width, 1 - (rect.y + rect.height) / layout.height,
+    rect.width / layout.width, rect.height / layout.height];
+}
+
+const tones = `
+  float hash(vec2 p) {
+    vec3 h = fract(vec3(p.xyx) * 0.1031);
+    h += dot(h, h.yzx + 33.33);
+    return fract((h.x + h.y) * h.z);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = smoothstep(vec2(0), vec2(1), fract(p));
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1)), f.x), f.y);
+  }
+  vec3 samplePhoto(sampler2D photo, vec2 p) {
+    return texture(photo, vec2(p.x, 1.0 - p.y)).rgb;
+  }
+  float exposure(float tone, float dev, vec2 p) {
+    float density = 1.0 - tone;
+    float t0 = (1.0 - density) * ${PRINT.thresholdRange}
+      + (noise(p * float(${PRINT.noiseFrequency})) - 0.5) * ${PRINT.noiseAmplitude};
+    return smoothstep(0.0, 1.0, clamp((dev - t0) / ${PRINT.toneWidth}, 0.0, 1.0));
+  }
+`;
+
+const developShader = `
+  uniform sampler2D uState, uDye;
+  uniform vec4 uPhotoRect;
+  uniform float uDt;
+  void main() {
+    vec2 screen = uPhotoRect.xy + uv * uPhotoRect.zw;
+    float dye = 0.0;
+    if (all(greaterThanEqual(screen, vec2(0))) && all(lessThanEqual(screen, vec2(1)))) {
+      dye = texture(uDye, screen).r;
+    }
+    vec2 state = texture(uState, uv).rg;
+    state.r = min(1.0, state.r + dye * ${PRINT.developmentRate} * uDt);
+    color = vec4(state, 0, 1);
+  }
+`;
+
+const displayShader = `
+  uniform sampler2D uPhoto, uState;
+  uniform vec4 uPaperRect, uPhotoRect;
+  ${tones}
+  bool inside(vec2 p) {
+    return all(greaterThanEqual(p, vec2(0))) && all(lessThanEqual(p, vec2(1)));
+  }
+  void main() {
+    vec2 paper = (uv - uPaperRect.xy) / uPaperRect.zw;
+    vec2 p = (uv - uPhotoRect.xy) / uPhotoRect.zw;
+    float paperLum = 1.0;
+    if (inside(p)) {
+      vec3 rgb = samplePhoto(uPhoto, p);
+      vec2 state = texture(uState, p).rg;
+      float tone = dot(rgb, vec3(${PRINT.luminance}));
+      paperLum = mix(1.0, tone, exposure(tone, state.r, p));
+    }
+    vec2 delta = uv - vec2(${PRINT.lightPosition});
+    float falloff = 1.0 / (1.0 + float(${PRINT.falloff}) * dot(delta, delta));
+    float lum = inside(paper) ? pow(paperLum * falloff, ${PRINT.paperGamma}) : ${PRINT.trayLuminance} * falloff;
+    color = vec4(vec3(${PRINT.safelight}) * lum, 1);
+  }
+`;
+
+export class Print {
+  constructor(gpu) {
+    this.gpu = gpu;
+    this.development = gpu.program(developShader);
+    this.display = gpu.program(displayShader);
+    this.photo = null;
+    this.read = this.write = null;
+  }
+
+  setPhoto(bitmap) {
+    const gl = this.gpu.gl;
+    const texture = gl.createTexture();
+    if (!texture) throw new Error('Could not create photograph texture.');
+    try {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload photograph.');
+    } catch (error) {
+      gl.deleteTexture(texture);
+      throw error;
+    }
+    gl.deleteTexture(this.photo);
+    this.photo = texture;
+    const scale = PRINT.stateLongSide / Math.max(bitmap.width, bitmap.height);
+    this.width = Math.max(1, Math.round(bitmap.width * scale));
+    this.height = Math.max(1, Math.round(bitmap.height * scale));
+  }
+
+  setSheet(saved = null) {
+    if (!this.photo) throw new Error('Load a photograph before attaching a sheet.');
+    this.read?.dispose();
+    this.write?.dispose();
+    this.read = saved || this.gpu.target(this.width, this.height);
+    this.write = this.gpu.target(this.read.width, this.read.height);
+    if (!saved) this.gpu.clear(this.read);
+  }
+
+  takeSheet() {
+    const saved = this.read;
+    this.write?.dispose();
+    this.read = this.write = null;
+    return saved;
+  }
+
+  dropSheet(saved) {
+    saved?.dispose();
+  }
+
+  develop(dye, dt, layout) {
+    this.gpu.draw(this.development, this.write, {
+      uState: this.read.texture, uDye: dye, uDt: dt, uPhotoRect: uvRect(layout.photo, layout)
+    });
+    [this.read, this.write] = [this.write, this.read];
+  }
+
+  draw(dye, layout, options = {}) {
+    this.gpu.draw(this.display, null, {
+      uPhoto: this.photo, uState: this.read.texture,
+      uPaperRect: uvRect(layout.paper, layout), uPhotoRect: uvRect(layout.photo, layout)
+    });
+  }
+
+  dispose() {
+    this.read?.dispose();
+    this.write?.dispose();
+    this.gpu.gl.deleteTexture(this.photo);
+  }
+}
