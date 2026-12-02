@@ -79,17 +79,19 @@ export class GPU {
   }
 
   // RGBA16F is linearly filterable in core WebGL2. Only renderability needs
-  // an extension. Half floats retain small per-frame changes to exposure.
-  target(width, height) {
+  // an extension. The reflection can use 8-bit color and a 24-bit depth buffer.
+  target(width, height, {depth = false, bytes = false} = {}) {
     const gl = this.gl;
     const texture = gl.createTexture();
     const fbo = gl.createFramebuffer();
-    const target = { texture, fbo, width, height, dispose: () => {
+    const depthBuffer = depth ? gl.createRenderbuffer() : null;
+    const target = { texture, fbo, depthBuffer, width, height, dispose: () => {
+      if (depthBuffer) gl.deleteRenderbuffer(depthBuffer);
       gl.deleteFramebuffer(fbo);
       gl.deleteTexture(texture);
       this.targets.delete(target);
     }};
-    if (!texture || !fbo || width < 1 || height < 1 ||
+    if (!texture || !fbo || (depth && !depthBuffer) || width < 1 || height < 1 ||
         Math.max(width, height) > this.maxTextureSize) {
       target.dispose();
       throw new Error('Could not allocate a darkroom render target.');
@@ -99,14 +101,20 @@ export class GPU {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0,
-                  gl.RGBA, gl.HALF_FLOAT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, bytes ? gl.RGBA8 : gl.RGBA16F, width, height, 0,
+                  gl.RGBA, bytes ? gl.UNSIGNED_BYTE : gl.HALF_FLOAT, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
                             gl.TEXTURE_2D, texture, 0);
+    if (depthBuffer) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depthBuffer);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthBuffer);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    }
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
       target.dispose();
-      throw new Error('Could not render to a half-float texture.');
+      throw new Error('Could not allocate a complete darkroom framebuffer.');
     }
     this.targets.add(target);
     this.clear(target);
@@ -117,7 +125,8 @@ export class GPU {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (target.depthBuffer) gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | (target.depthBuffer ? gl.DEPTH_BUFFER_BIT : 0));
   }
 
   draw(program, target, values = {}, mode = this.gl.TRIANGLE_STRIP, count = 4, instances = 1) {

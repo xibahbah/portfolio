@@ -1,6 +1,7 @@
 :root {
-  --water: #060101;
-  --ui: rgb(255, 90, 70);
+  --water: #050505;
+  --ui: #fff;
+  --muted: rgb(255 255 255 / 65%);
   --side: max(3vw, 16px, env(safe-area-inset-left), env(safe-area-inset-right));
   --edge: clamp(16px, 2.8vh, 32px);
 }
@@ -16,14 +17,6 @@ button { appearance: none; cursor: pointer; background: none; border: 0; padding
 :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 #volume, #surface { display: block; position: fixed; inset: 0; width: 100%; height: 100%; }
 #volume { pointer-events: none; }
-/* Keep the navigation readable as near sheets pass behind it. */
-#surface::before, #surface::after {
-  content: ''; position: absolute; left: 0; right: 0; height: min(19vh, 116px);
-  pointer-events: none; opacity: calc(1 - var(--lit, 0));
-  background: linear-gradient(#060101d6, #06010185 46%, transparent);
-}
-#surface::before { top: 0; }
-#surface::after { bottom: 0; transform: scaleY(-1); }
 #surface {
   isolation: isolate; overflow: hidden; touch-action: none;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
@@ -32,20 +25,23 @@ button { appearance: none; cursor: pointer; background: none; border: 0; padding
 
 .masthead, .work-info {
   position: fixed; left: var(--side); right: var(--side); z-index: 1;
-  pointer-events: none; text-shadow: 0 1px 4px #060101, 0 0 10px #060101;
+  pointer-events: none;
 }
 .masthead {
   top: max(var(--edge), env(safe-area-inset-top)); display: flex;
   align-items: baseline; justify-content: space-between; gap: .6rem;
 }
 .identity h1 { font-size: clamp(20px, 1.8vw, 27px); font-weight: 400; line-height: 1; letter-spacing: .2em; text-transform: uppercase; }
-.identity p { font-size: .8125rem; letter-spacing: .05em; margin-top: .55em; }
+.identity p { color: var(--muted); font-size: .8125rem; letter-spacing: .05em; margin-top: .55em; }
 .masthead nav { display: flex; align-items: center; gap: clamp(16px, 3vw, 48px); }
 .masthead a, #close-view {
   pointer-events: auto; font-size: .8125rem; text-transform: uppercase;
   letter-spacing: .12em; padding: .45em 0; text-decoration: none;
 }
 .masthead a:hover, #close-view:hover { text-decoration: underline; text-underline-offset: .35em; }
+.masthead nav a { color: rgb(255 255 255 / 45%); }
+.masthead nav a:hover, .masthead nav a:focus-visible, .masthead nav #light-switch { color: #fff; }
+#hint, #position { color: var(--muted); }
 #light-switch { border-bottom: 1px solid currentColor; }
 .work-info {
   bottom: max(var(--edge), env(safe-area-inset-bottom)); display: grid;
@@ -55,17 +51,11 @@ button { appearance: none; cursor: pointer; background: none; border: 0; padding
 #hint { grid-area: 2 / 1; }
 .work-info p { font-size: .8125rem; letter-spacing: .02em; line-height: 1.4; }
 #print-title { font-size: 1rem; font-weight: 500; letter-spacing: .035em; margin-bottom: .25em; }
-#hold-progress {
-  position: absolute; top: -8px; left: 0; width: 7rem; height: 1px;
-  background: currentColor; transform-origin: left; transform: scaleX(0);
-}
-#hold-progress.filling { transition: transform var(--hold-time) ease-out; transform: scaleX(1); }
-
 .masthead, .work-info { opacity: calc(1 - var(--lit, 0)); }
 body.viewing .masthead, body.viewing .work-info { visibility: hidden; }
 #viewer {
   border: 0; padding: 0; margin: 0; max-width: none; max-height: none; width: 100%; height: 100%;
-  overflow: hidden; background: transparent; color: #241e1c; cursor: zoom-out; touch-action: pinch-zoom;
+  overflow: hidden; background: transparent; color: #111; cursor: zoom-out; touch-action: pinch-zoom;
 }
 #viewer::backdrop { background: transparent; }
 #original { position: absolute; user-select: none; -webkit-touch-callout: none; }
@@ -97,12 +87,7 @@ body.viewing .masthead, body.viewing .work-info { visibility: hidden; }
   .masthead a { letter-spacing: 0; }
 }
 
-#original-film, #image-flash { position: absolute; }
-#original-film { object-fit: contain; background: #080808; }
-#image-flash { pointer-events: none; background: #fff; }
-#play-film {
-  position: absolute; transform: translate(-50%, -50%);
-  padding: .8rem 1.15rem; border-radius: 2rem;
-  background: #111d; color: #fff; font-size: .875rem; letter-spacing: .04em;
-}
-#film-link { text-underline-offset: .25em; }
+#original-film { position: absolute; object-fit: contain; background: #050505; }
+.film-actions { display: inline-flex; align-items: baseline; gap: 1rem; }
+.film-actions:has([hidden] + [hidden]) { display: none; }
+#play-film, #film-link { text-decoration: underline; text-underline-offset: .25em; }

@@ -1,5 +1,6 @@
+import { FIELD } from './camera.js';
 import { INPUT, VIEW } from './config.js';
-import { loadOriginal, loadPreview, photoBitmap } from './catalog.js';
+import { loadOriginal, loadPreview } from './catalog.js';
 
 // A critically damped step response, normalized to finish at the swap.
 function exposure(t) {
@@ -13,8 +14,6 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
 
   const play = /** @type {HTMLButtonElement} */ (document.getElementById('play-film'));
   const link = /** @type {HTMLAnchorElement} */ (document.getElementById('film-link'));
-  const exposureLayer = document.getElementById('image-flash');
-  const channels = document.querySelectorAll('#local-reversal feComponentTransfer > *');
   let player = null;
 
   function stopVideo() {
@@ -36,7 +35,7 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
     video.poster = selected.item.src;
     video.src = selected.item.video;
     video.style.cssText = image.style.cssText;
-    dialog.insertBefore(video, exposureLayer);
+    image.after(video);
     play.hidden = true;
     video.play().catch(() => {
       if (player !== video) return;
@@ -70,16 +69,48 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
       const original = await loadOriginal(print.item, signal);
       await original.decode();
       if (signal.aborted) return;
-      const bitmap = await photoBitmap(original, VIEW.focusedSize);
-      try {
-        if (signal.aborted) return;
-        renderer.setFocused(print.id, bitmap);
-      } finally {
-        bitmap.close();
-      }
       adopt(original);
     } catch {
       if (!signal.aborted) fallback(print.series.page);
+    }
+  }
+
+  // Resample the decoded original once at its final physical display size.
+  // This avoids a second, different minification filter on fine detail during
+  // the transition from WebGL to the unfiltered DOM original. The UV window
+  // preserves fractional placement inside the enclosing device pixels.
+  let raster = null, rasterSource = null, bufferWidth = 0, bufferHeight = 0;
+  function prepare() {
+    if (!selected || !image) return;
+    const {gl, maxTextureSize} = renderer.gpu;
+    const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
+    if (rasterSource === image && dw === bufferWidth && dh === bufferHeight) return;
+    const cssHeight = selected.fitHeight * field.focal / FIELD.approach;
+    const width = cssHeight * selected.aspect * dw / field.width;
+    const height = cssHeight * dh / field.height;
+    const left = (dw-width)/2, top = (dh-height)/2;
+    const limit = Math.min(maxTextureSize, VIEW.focusedSize);
+    const scale = Math.min(1, (limit-2)/Math.max(width,height));
+    const px = left*scale, py = top*scale;
+    const dx = px-Math.floor(px), dy = py-Math.floor(py);
+    const w = width*scale, h = height*scale;
+    raster ??= document.createElement('canvas');
+    raster.width = Math.max(1, Math.ceil(dx+w));
+    raster.height = Math.max(1, Math.ceil(dy+h));
+    try {
+      // Request the CPU canvas path for consistent high-quality downsampling
+      // across GPU drivers. This is a single upload per image and size.
+      const ctx = raster.getContext('2d', {alpha: false, colorSpace: 'srgb', willReadFrequently: true});
+      if (!ctx) throw new Error('The image canvas is unavailable.');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image, dx, dy, w, h);
+      renderer.setFocused(selected.id, raster,
+        [dx/raster.width, dy/raster.height, w/raster.width, h/raster.height]);
+      rasterSource = image;
+      bufferWidth = dw;
+      bufferHeight = dh;
+    } catch {
+      fallback(selected.series.page);
     }
   }
 
@@ -87,6 +118,8 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
     stopVideo();
     request?.abort();
     renderer.releaseFocused();
+    rasterSource = null;
+    if (!print) raster = null;
     image?.remove();
     image = null;
     selected = print;
@@ -138,8 +171,8 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
     return light;
   }
 
-  // At the DOM swap the fabric is flat and aligned with the screen.
-  function align(flash) {
+  // At the handoff the opaque panel is flat and faces the camera.
+  function align() {
     if (light < 1 || !image || pending !== undefined) return;
     const tl = field.project(selected, 0, 0);
     const br = field.project(selected, 1, 1);
@@ -147,19 +180,6 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
       width: (br.x - tl.x) + 'px', height: (br.y - tl.y) + 'px'};
     Object.assign(image.style, box);
     if (player) Object.assign(player.style, box);
-    if (selected.item.video) Object.assign(play.style, {
-      left: (tl.x + br.x)/2 + 'px', top: (tl.y + br.y)/2 + 'px'
-    });
-    exposureLayer.hidden = flash < 0.002;
-    if (exposureLayer.hidden) {
-      image.style.removeProperty('filter');
-    } else {
-      const reversal = 2.4 * flash * (1-flash);
-      const curve = '0 ' + (0.5+0.5*reversal) + ' ' + (1-reversal);
-      for (const channel of channels) channel.setAttribute('tableValues', curve);
-      image.style.filter = 'url(#local-reversal)';
-      Object.assign(exposureLayer.style, box, {opacity: flash});
-    }
     if (!dialog.open) {
       document.getElementById('view-title').textContent = document.getElementById('print-title').textContent;
       document.getElementById('credits').textContent = selected.item.credits || selected.series.credits;
@@ -197,9 +217,8 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
     press = null;
   });
   return {
-    go, navigate, step, align,
+    go, navigate, step, align, prepare,
     get selected() { return selected; },
-    get flashable() { return Boolean(selected && pending === undefined && !player); },
     get lit() { return dialog.open; }
   };
 }

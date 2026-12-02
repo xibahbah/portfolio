@@ -2,7 +2,7 @@ import { GPU } from './gpu.js';
 import { Print } from './print.js';
 import { Field } from './camera.js';
 import { Developer } from './developer.js';
-import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET, SPACE, VIEW } from './config.js';
+import { SPACE, VIEW } from './config.js';
 import { loadPrints, printTitle } from './catalog.js';
 import { bindInput } from './gestures.js';
 import { restoreField, saveField } from './session.js';
@@ -35,14 +35,13 @@ export async function startDarkroom() {
   const announcement = document.getElementById('announcement');
   const lightSwitch = /** @type {HTMLAnchorElement} */ (document.getElementById('light-switch'));
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  document.documentElement.style.setProperty('--ui', SAFELIGHTS[SAFELIGHT_PRESET].ui);
 
   const gpu = new GPU(canvas);
   const renderer = new Print(gpu);
-  let previous = null, request = 0, elapsed = 0, flashedAt = -Infinity, shown = '';
+  let previous = null, request = 0, elapsed = 0, shown = '';
   const scene = {
     width: canvas.clientWidth, height: canvas.clientHeight,
-    time: 0, pointer: null, flash: 0, light: 0,
+    time: 0, pointer: null, light: 0,
     selectedId: null, reduced: motion.matches, lowQuality: false
   };
   const measure = frameMeter(scene);
@@ -61,12 +60,7 @@ export async function startDarkroom() {
   restoreField(field);
   const developer = new Developer(gpu);
   const viewer = makeViewer(field, renderer, developer, {wake, fallback});
-  const cancel = bindInput(field, viewer, developer, scene, () => {
-    if (!viewer.flashable || elapsed - flashedAt < 0.6) return;
-    flashedAt = elapsed;
-    announcement.textContent = 'Flash';
-    wake();
-  });
+  const cancel = bindInput(field, viewer, developer, scene);
 
   function describe() {
     const print = viewer.selected || field.nearest;
@@ -102,18 +96,17 @@ export async function startDarkroom() {
     elapsed += dt;
     scene.reduced = motion.matches;
     if (!scene.reduced) scene.time += dt;
-    scene.flash = viewer.selected ? Math.exp(-PRINT.flashDecay * (elapsed - flashedAt)) : 0;
-    if (!viewer.selected) flashedAt = -Infinity;
     // The reveal keeps wall time while the tab is visible, even if a
     // large decoded image costs a frame. Cap only the physical motion.
     developer.step(interval, elapsed, field.settled && Boolean(viewer.selected));
     scene.light = viewer.step(interval);
     scene.selectedId = viewer.selected?.id || null;
     field.step(dt, scene);
+    viewer.prepare();
     renderer.draw(scene, field.prints, developer);
     describe();
-    viewer.align(scene.flash);
-    if (viewer.lit && scene.flash < 0.002) previous = null;
+    viewer.align();
+    if (viewer.lit) previous = null;
     else wake();
   }
 
