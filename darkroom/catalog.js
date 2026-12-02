@@ -1,11 +1,11 @@
 import '../gallery-data.js';
-import { PRINT } from './config.js';
 
 const source = globalThis.portfolioGallery;
 const root = new URL('../', import.meta.url);
 const photoSeries = {
   id: 'photo',
   title: 'Photo',
+  meta: '',
   credits: 'Keith Gong',
   page: 'photo.html',
   images: source.photos.map(photo => ({
@@ -16,10 +16,6 @@ const photoSeries = {
   }))
 };
 
-export function getPhotoSeries() {
-  return photoSeries;
-}
-
 function readEditorial(project, page, url) {
   const credits = [project.meta];
   if (project.models.length) credits.push('Model · ' + project.models.join(', '));
@@ -28,6 +24,7 @@ function readEditorial(project, page, url) {
     id: project.id,
     title: project.name,
     page: 'editorial.html',
+    meta: project.meta,
     credits: credits.join(' · '),
     images: []
   };
@@ -46,7 +43,7 @@ function readEditorial(project, page, url) {
       };
     });
   } catch {
-    // A failed series stays on the strip and selection opens the original page.
+    // The sheet loader redirects to this gallery if the manifest is unavailable.
   }
   return series;
 }
@@ -79,7 +76,7 @@ function openImage(src, alt, priority, signal = null) {
     function abort() {
       finish();
       image.removeAttribute('src');
-      reject(new DOMException('Another sheet was selected.', 'AbortError'));
+      reject(new DOMException('Another frame was selected.', 'AbortError'));
     }
     if (signal?.aborted) return abort();
     signal?.addEventListener('abort', abort, {once: true});
@@ -97,65 +94,23 @@ function fit(width, height, longSide) {
   };
 }
 
-// The caller owns bitmap.close() after upload. The unchanged original is ready for the lit view.
-export async function loadPhoto(photo, maxSide, signal = null) {
-  const original = await openImage(photo.src, photo.alt, 'high', signal);
-  const {width, height} = fit(original.naturalWidth, original.naturalHeight, maxSide);
-  const bitmap = await createImageBitmap(original, {
+// Only the selected frame requests a full-size color photograph.
+export function loadOriginal(item, signal = null) {
+  return openImage(item.src, item.alt, 'high', signal);
+}
+
+export async function loadThumbnail(item, longSide) {
+  let source;
+  try {
+    source = await openImage(item.thumb, item.alt, 'auto');
+  } catch (error) {
+    if (item.thumb === item.src) throw error;
+    source = await loadOriginal(item);
+  }
+  const {width, height} = fit(source.naturalWidth, source.naturalHeight, longSide);
+  const bitmap = await createImageBitmap(source, {
+    imageOrientation: 'from-image',
     resizeWidth: width, resizeHeight: height, resizeQuality: 'high'
   });
-  return {bitmap, original};
-}
-
-async function meanOfImage(photo, sampleSize, ctx) {
-  let original;
-  try {
-    original = await openImage(photo.thumb, photo.alt, 'low');
-  } catch (error) {
-    if (photo.thumb === photo.src) throw error;
-    original = await openImage(photo.src, photo.alt, 'low');
-  }
-  const {width, height} = fit(original.naturalWidth, original.naturalHeight, sampleSize);
-  ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(original, 0, 0, width, height);
-  const pixels = ctx.getImageData(0, 0, width, height).data;
-  const [red, green, blue] = PRINT.luminance;
-  let sum = 0;
-  for (let i = 0; i < pixels.length; i += 4) {
-    sum += pixels[i] * red + pixels[i + 1] * green + pixels[i + 2] * blue;
-  }
-  return sum / (width * height);
-}
-
-async function seriesMean(series, sampleSize, ctx) {
-  let sum = 0;
-  let count = 0;
-  for (const photo of series.images) {
-    try {
-      sum += await meanOfImage(photo, sampleSize, ctx);
-      count++;
-    } catch {
-      // Unreadable images still retain their original gallery fallback on selection.
-    }
-  }
-  return count ? sum / count : Infinity;
-}
-
-export async function rankZones(series, sampleSize, zoneCount) {
-  const canvas = typeof OffscreenCanvas === 'function' ?
-    new OffscreenCanvas(sampleSize, sampleSize) : document.createElement('canvas');
-  canvas.width = canvas.height = sampleSize;
-  const ctx = canvas.getContext('2d', {willReadFrequently: true});
-  const ranked = [];
-  // Decode one thumbnail at a time to bound memory and leave the current sheet responsive.
-  for (const entry of series) {
-    ranked.push({entry, mean: await seriesMean(entry, sampleSize, ctx)});
-  }
-  ranked.sort((a, b) => a.mean - b.mean);
-  const zones = Array.from({length: zoneCount}, () => []);
-  ranked.forEach(({entry}, index) => {
-    const zone = Math.round(index * (zoneCount - 1) / Math.max(1, ranked.length - 1));
-    zones[zone].push(entry);
-  });
-  return zones;
+  return {bitmap, aspect: source.naturalWidth / source.naturalHeight};
 }

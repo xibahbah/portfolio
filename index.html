@@ -7,10 +7,10 @@
   <link rel="icon" href="logo.png" type="image/png">
   <link rel="apple-touch-icon" href="logo.png">
   <noscript><meta http-equiv="refresh" content="0; url=photo.html"></noscript>
-  <link rel="stylesheet" href="darkroom/darkroom.css">
+  <link rel="stylesheet" href="darkroom/darkroom.css?contact">
 </head>
 <body>
-  <canvas id="tray" tabindex="0" role="button" aria-label="Developing tray. Toggle full light" aria-pressed="false" aria-describedby="key-help" aria-keyshortcuts="P F R Enter Space ArrowLeft ArrowRight ArrowUp ArrowDown Escape"></canvas>
+  <canvas id="tray" aria-hidden="true"></canvas>
   <header class="masthead">
     <div class="identity">
       <h1>Keith Gong</h1>
@@ -22,23 +22,48 @@
       <a href="photo.html" id="light-switch">Light</a>
     </nav>
   </header>
-  <nav id="zones" aria-label="Series by luminance"></nav>
+  <main id="scroll-window" tabindex="0" aria-label="Contact sheet" aria-describedby="key-help" aria-keyshortcuts="P F R">
+    <div id="sheet"></div>
+  </main>
   <footer class="work-info">
-    <div class="caption">
+    <div class="instructions">
       <span id="hold-progress" aria-hidden="true"></span>
-      <h2 id="series-name">Photo</h2>
-      <p id="credits"></p>
-      <p id="hint">move = pour · hold = flash · click = light</p>
+      <p id="hint">Move to pour · Hold to flash · Click a frame to open</p>
+      <p id="touch-hint">Drag = pour · Hold = flash · Tap = open</p>
+      <p id="key-help">P pours · F flashes · R resets · Tab selects · Enter opens</p>
     </div>
-    <div class="frames" aria-label="Photographs">
-      <button id="prev" type="button" aria-label="Previous photograph">Prev</button>
-      <span id="counter"></span>
-      <button id="next" type="button" aria-label="Next photograph">Next</button>
+    <div id="lamps" role="group" aria-label="Safelight">
+      <button id="amber" type="button" aria-pressed="true">Amber</button>
+      <button id="red" type="button" aria-pressed="false">Red</button>
     </div>
   </footer>
-  <p id="key-help">P pours · F flashes · R resets · Enter or Space toggles light · ← → photos · ↑ ↓ series · Esc returns</p>
-  <p class="sr-only" id="announcement" role="status" aria-live="polite" aria-atomic="true"></p>
+  <dialog id="viewer" aria-labelledby="view-title" aria-describedby="view-help">
+    <div id="light-ground"></div>
+    <div id="light-paper"></div>
+    <button type="button" id="close-view" autofocus>Close</button>
+    <div id="view-caption" aria-live="polite">
+      <span id="view-title"></span>
+      <span id="credits"></span>
+    </div>
+    <p class="sr-only" id="view-help">Left and Right move between photographs. Click or press Escape to return to the sheet.</p>
+  </dialog>
+  <p class="sr-only" id="announcement" role="status" aria-live="polite"></p>
   <noscript><a href="photo.html">View the portfolio in LIGHT</a></noscript>
-  <script type="module" src="darkroom/entry.js"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "./darkroom/main.js": "./darkroom/main.js?contact",
+      "./darkroom/catalog.js": "./darkroom/catalog.js?contact",
+      "./darkroom/config.js": "./darkroom/config.js?contact",
+      "./darkroom/fluid.js": "./darkroom/fluid.js?contact",
+      "./darkroom/gestures.js": "./darkroom/gestures.js?contact",
+      "./darkroom/print.js": "./darkroom/print.js?contact",
+      "./darkroom/session.js": "./darkroom/session.js?contact",
+      "./darkroom/sheet.js": "./darkroom/sheet.js?contact",
+      "./darkroom/viewer.js": "./darkroom/viewer.js?contact"
+    }
+  }
+  </script>
+  <script type="module" src="darkroom/entry.js?contact"></script>
 </body>
 </html>

@@ -22,7 +22,8 @@ for (const anchor of document.querySelector('.masthead').querySelectorAll('a')) 
 if (preference === 'light' || (preference !== 'dark' && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
   location.replace('photo.html' + url.search);
 } else {
-  import('./main.js').then(module => module.startDarkroom()).catch(() => {
-    location.replace('photo.html' + url.search);
+  import('./main.js').then(module => module.startDarkroom()).catch(error => {
+    console.warn('Darkroom unavailable:', error.message);
+    location.replace((error.page || 'photo.html') + url.search);
   });
 }

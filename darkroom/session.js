@@ -1,4 +1,6 @@
-// SessionStorage owns the tab's key. IndexedDB has space for full-resolution prints.
+// Use a distinct key so legacy per-image states cannot be mistaken for a sheet.
+const sheetId = 'contact-sheet-v1';
+
 function tabKey() {
   try {
     const name = 'keith-darkroom-tab';
@@ -26,7 +28,6 @@ function openDatabase(session, maxAge) {
     const request = indexedDB.open('keith-darkroom-prints', 1);
     request.onupgradeneeded = () => {
       const store = request.result.createObjectStore('prints', {keyPath: ['session', 'id']});
-      store.createIndex('recent', ['session', 'used']);
       store.createIndex('age', 'used');
     };
     request.onblocked = () => reject(new Error('Print storage is busy.'));
@@ -96,14 +97,12 @@ function upload(gpu, record) {
 }
 
 export class PrintSession {
-  constructor(gpu, maxEntries, orphanMaxAgeMs) {
+  constructor(gpu, orphanMaxAgeMs) {
     this.gpu = gpu;
-    this.maxEntries = maxEntries;
     this.maxAge = orphanMaxAgeMs;
     this.session = tabKey();
     this.opening = null;
     this.pending = Promise.resolve();
-    this.used = 0;
   }
 
   database() {
@@ -133,13 +132,8 @@ export class PrintSession {
     return this.pending;
   }
 
-  timestamp() {
-    this.used = Math.max(this.used + 1, Date.now());
-    return this.used;
-  }
-
-  // Capture now: the caller may recycle or dispose of this texture immediately.
-  save(id, target) {
+  // Snapshot both half-float channels and their frame coordinates together.
+  save(target, frames, position) {
     if (!this.session || !target || this.gpu.gl.isContextLost()) return this.pending;
     let image;
     try {
@@ -148,41 +142,32 @@ export class PrintSession {
       return this.pending;
     }
     if (!image) return this.pending;
-    const record = {...image, session: this.session, id, used: this.timestamp()};
-    return this.modify(store => {
-      store.put(record);
-      const range = IDBKeyRange.bound([this.session, 0], [this.session, Infinity]);
-      const lookup = store.index('recent').getAllKeys(range);
-      lookup.onsuccess = () => {
-        const oldest = lookup.result.slice(0, -this.maxEntries);
-        for (const key of oldest) store.delete(key);
-      };
-    });
+    const record = {
+      ...image, session: this.session, id: sheetId, used: Date.now(), position,
+      frames: frames.map(({id, cell}) => ({id, cell}))
+    };
+    return this.modify(store => store.put(record));
   }
 
-  async load(id) {
+  async load() {
     try {
       await this.pending;
       const db = await this.database();
       if (!db) return null;
-      const tx = db.transaction('prints', 'readwrite');
-      const store = tx.objectStore('prints');
-      const request = store.get([this.session, id]);
-      request.onsuccess = () => {
-        if (request.result) {
-          request.result.used = this.timestamp();
-          store.put(request.result);
-        }
-      };
+      const tx = db.transaction('prints');
+      const request = tx.objectStore('prints').get([this.session, sheetId]);
       await complete(tx);
-      return request.result ? upload(this.gpu, request.result) : null;
+      const record = request.result;
+      if (!record?.frames?.length) return null;
+      const target = upload(this.gpu, record);
+      return target ? {target, frames: record.frames, position: record.position} : null;
     } catch {
       return null;
     }
   }
 
-  remove(id) {
-    return this.modify(store => store.delete([this.session, id]));
+  remove() {
+    return this.modify(store => store.delete([this.session, sheetId]));
   }
 
   flush() {

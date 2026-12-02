@@ -92,11 +92,6 @@ const advect = `
   }
 `;
 
-const debug = `
-  uniform sampler2D dye;
-  void main() { color = vec4(texture(dye, uv).x, 0, 0, 1); }
-`;
-
 function gridSize(width, height, scale) {
   return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
 }
@@ -106,7 +101,7 @@ export class Fluid {
     this.gpu = gpu;
     this.fields = [];
     this.passes = {};
-    const sources = { splat, curl, confine, divergence, dampPressure, jacobi, project, advect, debug };
+    const sources = { splat, curl, confine, divergence, dampPressure, jacobi, project, advect };
     for (const [name, source] of Object.entries(sources)) this.passes[name] = gpu.program(source);
     this.resize(width, height);
   }
@@ -162,19 +157,20 @@ export class Fluid {
     this.addSplat([x, y], delta.map(v => v * FLUID.splatForce), amount, FLUID.splatRadius);
   }
 
-  // A broader opening pour wets a visible patch of the paper. It runs on the
-  // same velocity, concentration and development fields as direct manipulation.
   beginPour() { this.poured = 0; }
 
-  openingPour(elapsed) {
+  openingPour(elapsed, layout) {
+    const { width, height, paper, clip } = layout;
+    const top = Math.max(paper.y, clip.y);
+    const bottom = Math.min(paper.y + paper.height, clip.y + clip.height);
     const count = FLUID.pourCount;
+    // Cross the visible frames twice, with a third sweep on tall sheets.
+    const passes = bottom - top > paper.width ? 3 : 2;
     const point = i => {
       const t = i / (count - 1);
-      return [
-        FLUID.pourStart[0] + (FLUID.pourEnd[0] - FLUID.pourStart[0]) * t +
-          Math.sin(t * 2 * Math.PI) * FLUID.pourBend / this.aspect[0],
-        FLUID.pourStart[1] + (FLUID.pourEnd[1] - FLUID.pourStart[1]) * t
-      ];
+      const x = 0.5 - (0.5 - FLUID.pourInset) * Math.cos(t * passes * Math.PI);
+      const y = FLUID.pourTop + (FLUID.pourBottom - FLUID.pourTop) * t;
+      return [(paper.x + x * paper.width) / width, 1 - (top + y * (bottom - top)) / height];
     };
     const due = Math.min(count, 1 + Math.floor(elapsed * (count - 1) / FLUID.pourDuration));
     while (this.poured < due) {
@@ -220,10 +216,6 @@ export class Fluid {
       dt, retention: Math.exp(-dissipation * dt)
     });
     field.swap();
-  }
-
-  debugDraw() {
-    this.gpu.draw(this.passes.debug, null, { dye: this.dye.read.texture });
   }
 
   dispose() {

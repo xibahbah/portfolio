@@ -1,7 +1,7 @@
 import { INPUT } from './config.js';
 
 // Measure the greatest excursion from the press, including a drag back to its origin.
-export function bindTray(canvas, progress, { pour, flash, tap }) {
+export function bindTray(surface, canvas, progress, { pour, flash, tap }) {
   let press = null;
   let last = null;
   let timer = 0;
@@ -29,18 +29,21 @@ export function bindTray(canvas, progress, { pour, flash, tap }) {
     }
   }
 
-  canvas.addEventListener('pointerdown', event => {
+  surface.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
     end();
-    canvas.setPointerCapture(event.pointerId);
-    press = { id: event.pointerId, x: event.clientX, y: event.clientY, start: event.timeStamp, dragged: false, fired: false };
+    surface.setPointerCapture(event.pointerId);
+    press = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, start: event.timeStamp,
+      dragged: false, fired: false, frame: event.target.closest('.frame')
+    };
     last = event;
     // Force the empty line to paint even when a second press follows immediately.
     progress.getBoundingClientRect();
     progress.classList.add('filling');
     timer = window.setTimeout(expose, INPUT.holdMs);
   });
-  canvas.addEventListener('pointermove', event => {
+  surface.addEventListener('pointermove', event => {
     if (!event.isPrimary) return;
     track(event);
     if (last && (!event.buttons || (event.pointerType !== 'mouse' && press?.dragged))) {
@@ -52,19 +55,24 @@ export function bindTray(canvas, progress, { pour, flash, tap }) {
     }
     last = event;
   });
-  canvas.addEventListener('pointerup', event => {
+  surface.addEventListener('pointerup', event => {
     if (press?.id !== event.pointerId) return;
     track(event);
     const duration = event.timeStamp - press.start;
     if (duration >= INPUT.holdMs) expose();
     const wasTap = !press.dragged && !press.fired && duration < INPUT.tapMs;
+    const frame = press.frame;
     end();
-    if (wasTap) tap();
+    if (wasTap && frame && !frame.disabled) tap(Number(frame.dataset.index));
   });
-  canvas.addEventListener('lostpointercapture', end);
-  canvas.addEventListener('pointercancel', end);
-  canvas.addEventListener('pointerleave', () => { if (!press) last = null; });
-  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  // Implicit touch capture may move from a frame button to the scroll window.
+  surface.addEventListener('lostpointercapture', event => {
+    if (event.target === surface) end();
+  });
+  surface.addEventListener('scroll', () => { if (press) end(); });
+  surface.addEventListener('pointercancel', end);
+  surface.addEventListener('pointerleave', () => { if (!press) last = null; });
+  surface.addEventListener('contextmenu', event => event.preventDefault());
   window.addEventListener('blur', end);
   return end;
 }
