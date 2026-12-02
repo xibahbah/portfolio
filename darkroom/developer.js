@@ -1,261 +1,186 @@
-import { PRINT } from './config.js';
+// Time in seconds, distances in fractions of the panel's shorter side.
+export const DEVELOPER = Object.freeze({
+  pixels: 512, idle: 0.60, travel: 0.90,
+  lagMin: 0.32, lagMax: 0.50, develop: 0.23, feather: 0.070,
+  radius: 0.065, inertia: 0.14
+});
 
-export const DEVELOPER = {
-  pixels: 512,
-  capacity: 12,
-  radius: 0.07,
-  spread: 0.06,
-  accelerateAt: 0.6,
-  acceleration: 4,
-  finishAt: 0.95,
-  sampleInterval: 0.10
-};
-
-// Shared by the visible print and the exposure meter. All UVs begin at top left.
-export const EXPOSURE = `
-  float printHash(vec2 p) {
+// Make a fixed flow map for each opening. Using fabric UVs lets the front
+// stay attached to the cloth while it bends or the camera moves.
+const material = `
+  uniform vec2 uScale;
+  uniform float uSeed;
+  float hash(vec2 p) {
     vec3 h = fract(vec3(p.xyx) * 0.1031);
     h += dot(h, h.yzx + 33.33);
     return fract((h.x + h.y) * h.z);
   }
-  float printNoise(vec2 p) {
+  float noise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = smoothstep(vec2(0), vec2(1), fract(p));
-    return mix(mix(printHash(i), printHash(i + vec2(1, 0)), f.x),
-               mix(printHash(i + vec2(0, 1)), printHash(i + vec2(1)), f.x), f.y);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1)), f.x), f.y);
   }
-  float printTone(vec3 rgb, float solar) {
-    float l = dot(rgb, vec3(${PRINT.luminance}));
-    float tone = mix(l, 4.0 * l * (1.0 - l) * float(${PRINT.solarCurve}), solar);
-    float edge = (l - float(${PRINT.mackieCenter})) / float(${PRINT.mackieWidth});
-    return clamp(tone + solar * exp(-edge * edge) * float(${PRINT.mackieStrength}), 0.0, 1.0);
+  float fbm(vec2 p) {
+    float sum = 0.0, gain = 0.5;
+    for (int i = 0; i < 4; i++) {
+      sum += gain * noise(p);
+      p = mat2(1.76, 1.11, -1.11, 1.76)*p + vec2(9.2, 6.5);
+      gain *= 0.5;
+    }
+    return sum / 0.9375;
   }
-  float exposure(float tone, float dev, vec2 paperUV) {
-    if (dev <= 0.0) return 0.0;
-    if (dev >= 1.0) return 1.0;
-    float t0 = tone * float(${PRINT.thresholdRange})
-      + (printNoise(paperUV * float(${PRINT.noiseFrequency})) - 0.5) * float(${PRINT.noiseAmplitude});
-    return smoothstep(0.0, float(${PRINT.toneWidth}), dev - t0);
+  void main() {
+    vec2 p = 3.3 * uv * uScale + uSeed * vec2(1.73, 3.28);
+    vec2 displacement = vec2(fbm(p), fbm(p + vec2(21.5, 8.2)));
+    color = vec4(displacement, fbm(p * 0.73 + 2.8 * displacement), fbm(p * 1.81 - 0.24));
   }
 `;
 
-// Distance to a segment gives one continuous stroke even with sparse events.
-const brush = `
+// Deposit a travel-time field for a full brush segment. MAX blending of
+// (4 - arrival time) keeps the earliest contact from any drop or stroke.
+// Advected fluid travels farther along the direction of the last impulse.
+const stamp = `
+  uniform highp sampler2D uMaterial;
   uniform vec4 uStroke;
-  uniform float uAspect, uStrength;
+  uniform vec2 uScale, uFlow;
+  uniform float uStart, uDistance, uStrength;
   void main() {
-    vec2 scale = vec2(1, 1.0 / uAspect);
-    vec2 a = (uv - uStroke.xy) * scale;
-    vec2 b = (uStroke.zw - uStroke.xy) * scale;
-    float t = clamp(dot(a, b) / max(dot(b, b), 1e-10), 0.0, 1.0);
-    vec2 d = (a - t*b) / float(${DEVELOPER.radius});
-    color = vec4(uStrength * exp(-2.0 * dot(d, d)), 0, 0, 0);
+    vec4 fabric = texture(uMaterial, uv);
+    vec2 p = (uv - uStroke.xy) * uScale;
+    vec2 span = (uStroke.zw - uStroke.xy) * uScale;
+    float t = clamp(dot(p, span) / max(dot(span, span), 1e-8), 0.0, 1.0);
+    vec2 d = p - span * t;
+    // Noise distorts the expanding contour, but cannot move its source.
+    d += 0.25 * (fabric.rg - 0.5) * smoothstep(0.0, 0.44, length(d));
+    float distanceToStroke = length(d);
+    float advect = dot(d, uFlow) / max(distanceToStroke, 1e-6);
+    distanceToStroke *= (0.94 + 0.15 * fabric.b) * (1.0 - 0.22 * advect);
+    float radius = ${DEVELOPER.radius} * (0.70 + 0.55 * uStrength);
+    float q = clamp((distanceToStroke - radius) / uDistance, 0.0, 1.0);
+    // The front starts gently, then gains speed as liquid wicks outward.
+    float travel = ${DEVELOPER.travel} * mix(q, sqrt(q), 0.22);
+    color = vec4(4.0 - (uStart + travel), 0, 0, 1);
   }
 `;
 
-// R is wetness, G development, B solarization, A the fraction of image revealed.
-const chemistry = `
-  ${EXPOSURE}
-  uniform highp sampler2D uState, uPhoto;
-  uniform float uAspect, uDt, uSpeed, uTime;
-  uniform bool uFlash;
-
-  // Curl of a moving stream function. Both directions use units of paper width.
-  vec2 curl(vec2 p) {
-    return vec2(sin(p.x) * cos(p.y), -cos(p.x) * sin(p.y));
-  }
-  float spread(float m) {
-    vec2 units = vec2(1, uAspect);
-    float travel = uDt * uSpeed;
-    vec2 d = units * max(travel, 1.0 / float(${DEVELOPER.pixels}));
-    float l = texture(uState, uv - vec2(d.x, 0)).r;
-    float r = texture(uState, uv + vec2(d.x, 0)).r;
-    float t = texture(uState, uv - vec2(0, d.y)).r;
-    float b = texture(uState, uv + vec2(0, d.y)).r;
-    vec2 gradient = vec2(r - l, b - t);
-    vec2 p = uv / units;
-    vec2 flow = 0.28 * curl(p * 17.0 + vec2(uTime, 0)) +
-                0.15 * curl(p * 39.0 - vec2(0, uTime));
-    vec2 inward = gradient / max(length(gradient), 1e-6);
-    float advected = texture(uState, uv + (inward + flow) * travel * units).r;
-    float blur = 0.25 * (l+r+t+b) - m;
-    return clamp(max(m, advected + blur * min(0.2, 6.0 * uDt)), 0.0, 1.0);
-  }
+const resolve = `
+  uniform highp sampler2D uArrival, uMaterial;
+  uniform float uAge;
   void main() {
-    vec3 s = texture(uState, uv).rgb;
-    if (uDt > 0.0) {
-      s.r = spread(s.r);
-      s.g = min(1.0, s.g + s.r * uDt * float(${PRINT.developmentRate}));
-    }
-    if (uFlash) {
-      s.b = min(1.0, s.b + (1.0 - s.g) * 0.8);
-      s.g = min(1.0, s.g + 0.15);
-    }
-    vec2 border = float(${PRINT.border}) * min(1.0, uAspect) / vec2(uAspect, 1);
-    vec2 photoUV = (uv - border) / (1.0 - 2.0 * border);
-    float tone = printTone(texture(uPhoto, photoUV).rgb, s.b);
-    color = vec4(s, exposure(tone, s.g, uv));
+    float contact = 4.0 - texture(uArrival, uv).r;
+    vec4 fabric = texture(uMaterial, uv);
+    float localAge = uAge - contact;
+    float wet = smoothstep(0.0, ${DEVELOPER.feather} * (0.55 + fabric.a), localAge);
+    float delay = mix(${DEVELOPER.lagMin}, ${DEVELOPER.lagMax}, fabric.b);
+    float chroma = smoothstep(delay, delay + ${DEVELOPER.develop}, localAge);
+    color = vec4(wet, chroma, 0, 1);
   }
 `;
 
-// Each bilinear fetch averages four adjacent values. Three passes reduce
-// 512×512 to 64×64, 8×8 and finally one pixel without sampling bias.
-const reduce = `
-  uniform highp sampler2D uState;
-  void main() {
-    vec2 texel = 1.0 / vec2(textureSize(uState, 0));
-    vec4 sum = vec4(0);
-    for (int y = -3; y <= 3; y += 2)
-      for (int x = -3; x <= 3; x += 2)
-        sum += texture(uState, uv + texel * vec2(x, y));
-    color = sum * 0.0625;
-  }
-`;
+const clamp = (n, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, n));
 
 export class Developer {
-  constructor(gpu, prints) {
+  constructor(gpu) {
     this.gpu = gpu;
-    this.prints = prints;
-    this.cache = new Map();
-    this.active = null;
-    this.brush = gpu.program(brush);
-    this.chemistry = gpu.program(chemistry);
-    this.reduce = gpu.program(reduce);
-    this.scratch = gpu.target(DEVELOPER.pixels, DEVELOPER.pixels);
-    this.levels = [64, 8, 1].map(n => gpu.target(n, n));
-
-    const gl = gpu.gl;
-    this.pending = null;
-    this.means = new Float32Array(4);
-    this.buffer = gl.createBuffer();
-    if (!this.buffer) throw new Error('Could not allocate the exposure meter.');
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.buffer);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, this.means.byteLength, gl.STREAM_READ);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.grid = gpu.target(256, 256);
+    this.arrival = gpu.target(DEVELOPER.pixels, DEVELOPER.pixels);
+    this.output = gpu.target(DEVELOPER.pixels, DEVELOPER.pixels);
+    this.makeMaterial = gpu.program(material);
+    this.stamp = gpu.program(stamp);
+    this.resolve = gpu.program(resolve);
+    this.select(null);
   }
 
-  select(print, texture) {
-    let state = this.cache.get(print);
-    if (state) this.cache.delete(print);
-    else if (print && !print.finished) {
-      if (this.cache.size === DEVELOPER.capacity) {
-        const oldest = this.cache.keys().next().value;
-        if (!oldest.finished) oldest.dev = oldest.solar = 0;
-        this.cache.get(oldest).target.dispose();
-        this.cache.delete(oldest);
-      }
-      const target = this.gpu.target(DEVELOPER.pixels, DEVELOPER.pixels);
-      state = {print, texture, target, wet: false, mask: 0, due: Infinity};
-      if (print.dev || print.solar) {
-        const gl = this.gpu.gl;
-        gl.clearBufferfv(gl.COLOR, 0, [0, print.dev, print.solar, 0]);
-        this.update(state, 0, 0);
-        state.due = 0;
-      }
-    }
-    if (state) this.cache.set(print, state);
-    this.active = state || null;
+  select(print) {
+    this.active = print;
+    this.completed = false;
+    this.clock = 0;
+    this.start = null;
+    this.tail = null;
+    if (!print) return;
+    const aspect = print.aspect;
+    this.scale = [Math.max(1, aspect), Math.max(1, 1 / aspect)];
+    this.gpu.clear(this.arrival);
+    this.gpu.clear(this.output);
+    this.gpu.draw(this.makeMaterial, this.grid, {uScale: this.scale, uSeed: print.index || 0});
   }
 
   texture(print) {
-    return this.cache.get(print)?.target.texture || null;
+    return print && print === this.active ? this.output.texture : null;
   }
 
-  paint(u, v, speed, prevU = u, prevV = v) {
-    const state = this.active;
-    if (!state || state.print.finished) return;
+  deposit(u, v, prevU, prevV, flow, strength, when) {
+    if (this.start === null) {
+      this.start = when;
+      // Size the first wave to reach the farthest corner, including in
+      // a panorama. Later strokes can reduce local contact times.
+      this.distance = Math.hypot(Math.max(prevU, 1-prevU) * this.scale[0],
+                                 Math.max(prevV, 1-prevV) * this.scale[1]);
+    }
     const gl = this.gpu.gl;
-    // MAX leaves the other channels untouched, with no dependence on event rate.
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.MAX);
-    this.gpu.draw(this.brush, state.target, {
-      uStroke: [prevU, prevV, u, v], uAspect: state.print.width / state.print.height,
-      uStrength: speed > 0 ? 1 - 0.25 * Math.exp(-speed) : 1
+    this.gpu.draw(this.stamp, this.arrival, {
+      uMaterial: this.grid.texture, uScale: this.scale, uStroke: [prevU, prevV, u, v],
+      uFlow: flow, uStrength: strength, uDistance: this.distance, uStart: when - this.start
     });
     gl.blendEquation(gl.FUNC_ADD);
     gl.disable(gl.BLEND);
-    if (!state.wet) state.due = 0;
-    state.wet = true;
   }
 
-  update(state, dt, time, flash = false) {
-    const speed = state.mask > DEVELOPER.accelerateAt ? DEVELOPER.acceleration : 1;
-    this.gpu.draw(this.chemistry, this.scratch, {
-      uState: state.target.texture, uPhoto: state.texture, uDt: dt, uTime: time,
-      uSpeed: DEVELOPER.spread * speed, uFlash: flash,
-      uAspect: state.print.width / state.print.height
+  paint(u, v, speed = 0, prevU = u, prevV = v) {
+    if (!this.active || this.completed) return;
+    const [sx, sy] = this.scale;
+    const dx = u - prevU, dy = v - prevV;
+    const d = Math.hypot(dx * sx, dy * sy);
+    if (d < 1e-6) {
+      this.tail = null;
+      this.deposit(u, v, u, v, [0, 0], 1, this.clock);
+      return;
+    }
+
+    const speedWorld = Math.max(0.01, speed * sx);
+    const kick = 1 - Math.exp(-1.12 * speedWorld);
+    const follow = 1 - Math.exp(-d / (speedWorld * 0.035));
+    const old = this.tail || {vx: 0, vy: 0};
+    const vx = old.vx + (dx * sx / d * kick - old.vx) * follow;
+    const vy = old.vy + (dy * sy / d * kick - old.vy) * follow;
+    this.tail = {u, v, vx, vy};
+    this.deposit(u, v, prevU, prevV, [vx, vy], kick, this.clock);
+  }
+
+  step(dt, _time, arrived) {
+    if (!this.active || this.completed || !arrived) return;
+    this.clock += Math.max(dt, 0);
+    if (this.start === null) {
+      if (this.clock < DEVELOPER.idle) return;
+      this.deposit(0.5, 0.5, 0.5, 0.5, [0, 0], 1, DEVELOPER.idle);
+    }
+
+    if (this.tail) {
+      const {u, v, vx, vy} = this.tail;
+      const decay = Math.exp(-dt / DEVELOPER.inertia);
+      const travel = DEVELOPER.inertia * (1 - decay);
+      const x = clamp(u + vx * travel / this.scale[0]);
+      const y = clamp(v + vy * travel / this.scale[1]);
+      if (Math.hypot(vx, vy)*decay > 0.08 && (x !== u || y !== v)) {
+        this.deposit(x, y, u, v, [vx, vy], 0.5, this.clock);
+        this.tail = {u: x, v: y, vx: vx*decay, vy: vy*decay};
+      } else this.tail = null;
+    }
+
+    const age = this.clock - this.start;
+    this.gpu.draw(this.resolve, this.output, {
+      uArrival: this.arrival.texture, uMaterial: this.grid.texture, uAge: age
     });
-    const previous = state.target;
-    state.target = this.scratch;
-    this.scratch = previous;
-  }
-
-  flash() {
-    if (this.pending) this.gpu.gl.deleteSync(this.pending.sync);
-    this.pending = null;
-    for (const print of this.prints) {
-      if (print.finished) continue;
-      const state = this.cache.get(print);
-      if (state) {
-        this.update(state, 0, 0, true);
-        state.due = 0;
-      }
-      print.solar = Math.min(1, print.solar + (1 - print.dev) * 0.8);
-      print.dev = Math.min(1, print.dev + 0.15);
-      if (!state && print.dev === 1) print.finished = true;
-    }
-  }
-
-  step(dt, time) {
-    this.poll();
-    const state = this.active;
-    if (!state || state.print.finished) return;
-    if (state.wet && dt > 0) this.update(state, dt, time);
-    if (!this.pending && time >= state.due) {
-      this.sample(state);
-      state.due = state.wet ? time + DEVELOPER.sampleInterval : Infinity;
-    }
-  }
-
-  sample(state) {
-    let input = state.target;
-    for (const level of this.levels) {
-      this.gpu.draw(this.reduce, level, {uState: input.texture});
-      input = level;
-    }
-    const gl = this.gpu.gl;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.buffer);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    this.pending = {state, sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)};
-  }
-
-  poll() {
-    if (!this.pending) return;
-    const {state, sync} = this.pending;
-    const gl = this.gpu.gl;
-    if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) return;
-    gl.deleteSync(sync);
-    this.pending = null;
-    const {print} = state;
-    if (this.cache.get(print) !== state) return;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.buffer);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.means);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    const [mask, dev, solar, progress] = this.means;
-    state.mask = mask;
-    print.solar = solar;
-    print.finished = progress > DEVELOPER.finishAt;
-    print.dev = print.finished ? 1 : dev;
+    // Include half-float quantization in the bound before handing over to the DOM.
+    this.completed = age >= DEVELOPER.travel + DEVELOPER.lagMax + DEVELOPER.develop + 0.004;
   }
 
   dispose() {
-    const gl = this.gpu.gl;
-    if (this.pending) gl.deleteSync(this.pending.sync);
-    gl.deleteBuffer(this.buffer);
-    for (const state of this.cache.values()) state.target.dispose();
-    this.cache.clear();
-    this.scratch.dispose();
-    this.levels.forEach(target => target.dispose());
+    this.grid.dispose();
+    this.arrival.dispose();
+    this.output.dispose();
   }
 }

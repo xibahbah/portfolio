@@ -59,20 +59,20 @@ export async function startDarkroom() {
   const frames = await loadPrints(renderer);
   const field = new Field(frames, canvas.clientWidth, canvas.clientHeight, motion.matches);
   restoreField(field);
-  for (const p of field.prints) p.fixed = Number(p.finished);
-  const developer = new Developer(gpu, field.prints);
+  const developer = new Developer(gpu);
   const viewer = makeViewer(field, renderer, developer, {wake, fallback});
   const cancel = bindInput(field, viewer, developer, scene, () => {
-    developer.flash();
+    if (!viewer.flashable || elapsed - flashedAt < 0.6) return;
     flashedAt = elapsed;
     announcement.textContent = 'Flash';
+    wake();
   });
 
   function describe() {
     const print = viewer.selected || field.nearest;
     const title = printTitle(print);
     const position = String(print.index + 1).padStart(2, '0') + ' / ' + frames.length;
-    const action = viewer.selected ? (print.finished ? 'Developed' : 'Apply developer') : 'Approach';
+    const action = viewer.selected ? (viewer.lit ? 'Full color' : 'Reveal color') : 'Approach';
     const label = [action, title, position].join(' · ');
     if (label !== shown) {
       shown = label;
@@ -102,22 +102,18 @@ export async function startDarkroom() {
     elapsed += dt;
     scene.reduced = motion.matches;
     if (!scene.reduced) scene.time += dt;
-    scene.flash = Math.exp(-PRINT.flashDecay * (elapsed - flashedAt));
-    developer.step(dt, elapsed);
-    // Let the last wet edges clear during the pause before the lights come on.
-    for (const p of field.prints) {
-      if (p.finished && p.fixed < 1) {
-        p.fixed = 1 - (1 - p.fixed) * Math.exp(-14 * dt);
-        if (p.fixed > 0.999) p.fixed = 1;
-      }
-    }
-    scene.light = viewer.step(dt);
+    scene.flash = viewer.selected ? Math.exp(-PRINT.flashDecay * (elapsed - flashedAt)) : 0;
+    if (!viewer.selected) flashedAt = -Infinity;
+    // The reveal keeps wall time while the tab is visible, even if a
+    // large decoded image costs a frame. Cap only the physical motion.
+    developer.step(interval, elapsed, field.settled && Boolean(viewer.selected));
+    scene.light = viewer.step(interval);
     scene.selectedId = viewer.selected?.id || null;
     field.step(dt, scene);
     renderer.draw(scene, field.prints, developer);
     describe();
-    viewer.align();
-    if (viewer.lit) previous = null;
+    viewer.align(scene.flash);
+    if (viewer.lit && scene.flash < 0.002) previous = null;
     else wake();
   }
 

@@ -1,68 +1,63 @@
-# Darkroom
+# Underwater fabric gallery
 
-## Repository survey
+The homepage on the `darkroom` branch is a volume of water containing images on translucent fabric. The original LIGHT galleries, photographs, film files, credits and page order are preserved.
 
-The root of this checkout is the static site for keithgong.com. Each HTML file is a route. The former desktop home contains its own hero, navigation and a React/Babel tweak panel loaded from a CDN. Photo, Editorial, Commercial, Profile (cv.html) and Contact are standalone HTML, CSS and browser JavaScript. The pages redirect small screens to corresponding files under mobile-site/. The repository has no package manifest, installer, build tool, typecheck script, lint script or server rendering.
+## Collection and future photos
 
-Photo is one ordered collection of 23 pictures. Its lightbox uses the full URL from each PHOTOS entry, including the thumbnail for Moses. Editorial has one project, Selin Magazine, with five images and the credit “September Issue · 2025”. The existing editorial page and thumbs/_selin.json contain the same five originals. Both the desktop editorial gallery and darkroom now read the JSON image list embedded in editorial.html, so the darkroom works on static hosts that omit underscore-prefixed files. Commercial contains film work and remains in the existing site. The original home gives the location as “New York / Shanghai”. The galleries supply empty alt strings and no separate photographer credits for individual pictures.
+| Source on the site | What appears in the field | Count |
+| --- | --- | ---: |
+| Photo in `gallery-data.js` | Every image, in published order | 23 |
+| Editorial in `editorial.html` | Every page of the Selin Magazine series | 5 |
+| Commercial in `commercial.html` | One poster per project, with its existing movie and project link | 4 |
+| **Total active works** | **One camera stop per work** | **32** |
 
-## Underwater space
+All 23 items that previously started undeveloped are now visible along with the rest of the collection. Artwork that was photographed in monochrome retains its original tones. The upside-down pose in the opening portrait is in the original. The texture and the original have the same orientation.
 
-The new home uses native WebGL2 with custom shaders and no new dependencies. The earlier tray, liquid height field, shadows, floating stacks and light pool are gone. The original gallery routes and photographs are unchanged.
+**To add a photo**, put the image in `website/` and fill the first available entry under `photoSlots` in `gallery-data.js`. For example, replace `{full: ""}` with `{full: "website/new-photo.jpg", title: "Title"}`. A separate `thumb`, accessible `alt` text, and original `width` and `height` are optional. Enter paths relative to the repository root. With a separate thumbnail, enter the original dimensions for exact proportions. After saving, reload the preview. Filled slots follow the original Photo sequence, before Editorial. The desktop and mobile LIGHT photo galleries read the same list. The 30 empty entries allocate no texture, position, pointer target or keyboard stop.
 
-### Camera and paper
+Commercial uses four 768 px JPEG previews derived from the existing movie posters. They total 287 kB. The original posters and films stay at their original URLs. The title identifies each film as Video. Once open, Play film uses the original source with native controls. View in Commercial opens the corresponding project on desktop or mobile. Video bytes are fetched only on play.
 
-The camera looks along −Z. Each of the 28 sheets has its own position in gallery order, spaced 1.8 units apart with up to 0.4 units of jitter. The positions alternate across the path. Portrait screens use a more vertical arrangement. Five photographs start developed, sampled randomly from five stretches of the collection. One of the first two is always developed, so both states appear on entry.
+## Material and motion
 
-Travel uses an exponential response of 6 per second. Focus, current, parallax and return use critically damped springs. Left and Right add a slight vertical arc between photographs. The lens has a 38° field of view across the shorter screen dimension. In the field, each sheet is 1.5 units high. During approach it turns toward the camera and adjusts size to fit within 78% of the screen height and 92% of its width at a distance of 2.1 units. Passing sheets fade out before crossing the camera. A dark gradient keeps navigation and captions legible as paper passes behind them. Picking intersects the same moving 16 × 20 surface that the GPU draws, including the bend. It ignores papers lost in fog.
+- **Water volume.** Halved the red contribution to the background and shafts. The upper-right source, depth haze, six bundles of rays and suspended particles establish depth. Panels and particles are composited from back to front. Fog integrates each nearby panel's dominant color along the view ray, inside a two-unit radius.
+- **Caustics.** A moving, warped Voronoi pattern projects through world space onto the flexing surfaces. Its strength on fabric is half the previous strength. The light map refreshes at 30 Hz or sooner during camera travel. Far works use coarser mip levels for depth of field.
+- **Fabric.** Each uncropped photograph emits its own color. There is no border. The outer 2% fades, and with `ALPHA_FROM_LUMA = true` the alpha also follows `smoothstep(0.02, 0.12, luminance)`. Dark areas in the field show the water behind them. A 16 × 16 color histogram ignores samples at or below 6% luminance and estimates the dominant color. The additive halo uses 2.2 times the panel dimensions and 0.18 peak alpha. The same color reaches nearby particles and haze.
+- **Distance.** Beyond four world units, saturation is 40% and intensity is 45%. Both ease to 100% by the 2.1-unit inspection distance. The light intensity is applied in linear RGB. Original palettes are preserved.
+- **Weight and motion.** The field uses a 16 × 20 mesh. Slow sway and diagonal twist share a surface with two independently damped lower corners. Larger fabrics respond more slowly to the water current. Pointer picking intersects the deformed triangles and uses a 64 × 64 luminance map to pass through dissolved black areas. Reduced motion holds the surface still and crossfades between positions.
 
-The field uses mipmapped textures up to 768 px on the long side. Only a focused photograph requests a texture up to 2048 px. The browser releases that texture on departure. Each image keeps its orientation and proportions inside a border measuring 5% of the shorter paper side. The first portrait's head-down pose is in the source.
+## Opening a work
 
-### Light and depth
+Scroll or swipe vertically to travel. Click an opaque portion of a fabric or press Enter to approach. During approach the fabric straightens. On arrival it shows the complete image in low-contrast black and white. Click, rub, or press Enter for a central drop. Each stroke runs in the fabric's own coordinates. The liquid carries momentum when the pointer stops. Four octaves of noise feather the advancing edge. There is no bright contour.
 
-A red vertical gradient, exponential depth fog and six gently varying shafts fill the space. A small light texture also carries an animated caustic pattern. The pattern projects down onto world XZ with a slight bend through the liquid so upright sheets receive curved lines. Nine hundred instanced particles circulate around the viewer. Sheets away from the focal plane use coarser mip levels and softer edges. Distant particles become faint discs. A tone curve lifts the paper highlights while keeping ink and deep water dark.
+An untouched work starts a central drop after 600 ms. The front takes up to 900 ms to travel, followed locally by 320–500 ms before color begins to return. The colors settle over another 230 ms. Only the opened work owns a mask. The shader restores the original RGB in the areas reached by the liquid. After completion, a 150 ms transition hands the view to an unfiltered DOM image. If the original is still downloading, the decoded field preview covers the handoff until the original is ready. The developer clock starts on arrival and pauses while the tab is hidden.
 
-### Development and color
+Left and Right travel to the next work in catalog order. Escape, an outside click or scroll returns to the field. A tap on the completed image returns as well. A 500 ms hold on the opened image or the F key gives a local flash and brief photographic solarization. The original colors return as the flash fades. Flash has no effect in the field. Only the travel position persists across reloads. Each inspection starts a new color wash.
 
-Each open latent print has a 512 × 512 half-float state texture containing wetness, development, solarization and revealed image fraction. A click adds a Gaussian drop. A stroke joins successive pointer coordinates so it stays continuous at speed. The advancing edge follows the gradient and curl of two moving fields. Wet paper darkens by 4%, with refraction and a highlight along the front. Latent image visibility starts at 7%.
+## Tuning and local preview
 
-At intervals of 0.1 s, the GPU averages the four channels down to one pixel. A fence and a pixel pack buffer let the browser read those 16 bytes asynchronously. Spread speeds up fourfold above 60% average wetness. At 95% mean image formation the last wet edges clear, with a 400 ms pause before a 900 ms shift to white light and true color. The browser then places the unfiltered original image over the projected inner corners. The print returns to red-lit monochrome in the field.
+| Setting | File | Controls |
+| --- | --- | --- |
+| `ALPHA_FROM_LUMA`, `FABRIC` | `darkroom/config.js` | Black-background transparency, edge feather, halo size, strength and tint radius |
+| `SPACE.fog`, `SPACE.shafts`, `SPACE.blur` | `darkroom/config.js` | Water density, shafts and depth of field |
+| `FIELD`, `DRAPE` | `darkroom/camera.js` | Camera travel, fabric movement and twist |
+| `DEVELOPER` | `darkroom/developer.js` | Delay, spread, feather and stroke inertia |
 
-A 12-print memory cache retains partial exposure while the page is open. Inactive prints pause. Evicting an unfinished print discards its wet pattern. Completed prints stay developed. Session storage also saves their IDs, average solarization and travel position across reloads and gallery visits. Partial masks stay in GPU memory and do not survive reloads. Storage failure only affects persistence.
+Run `python3 serve.py` in the repository and open [the local darkroom](http://127.0.0.1:8000/?mode=dark). The server sends no-cache headers for HTML, JavaScript and CSS. The entry page versions all darkroom modules together. WebGL2 or floating-point framebuffer failure takes the visitor to the existing LIGHT site. Reduced-motion visitors initially see LIGHT and can choose a still DARK view.
 
-## Local preview and controls
-
-Run `python3 serve.py` in this checkout and open [the darkroom](http://127.0.0.1:8000/?mode=dark). The server binds to loopback and sends no-cache headers for HTML, CSS and JavaScript. The import map versions all home modules together.
-
-- Scroll or swipe vertically to travel. Click, tap or press Enter to approach.
-- Rub with the button or finger down. A single click or tap on the focused print starts a drop. Enter drops developer at the center.
-- Hold empty water for 500 ms or press F to flash. Each unfinished pixel gains 0.15 development and solarization proportional to 80% of its remaining undeveloped fraction.
-- Left and Right move in gallery order. Scroll, Escape or a click outside the sheet returns to the field. In full color, click anywhere to return or swipe sideways to navigate.
-- LIGHT opens the corresponding gallery. Reduced motion defaults to the existing gallery. Explicit DARK uses stationary poses and fades between them. Missing WebGL2, unsupported floating-point targets, inaccessible textures or context loss return to the existing gallery.
-
-## Settings for review
-
-| File | Setting | Default | Effect of increasing it |
-| --- | --- | --- | --- |
-| `darkroom/config.js` | `SPACE.fog` | 0.22 | Hides distant papers sooner |
-| `darkroom/config.js` | `SPACE.blur` | 5 | Softens image detail farther from focus |
-| `darkroom/config.js` | `SPACE.shafts` | 0.14 | Brightens the six light shafts |
-| `darkroom/developer.js` | `DEVELOPER.spread` | 0.06 | Moves the wet edge faster, in paper widths per second |
-| `darkroom/developer.js` | `DEVELOPER.accelerateAt` | 0.6 | Delays the faster spread |
-| `darkroom/config.js` | `PRINT.developmentRate` | 0.6 | Reveals the image more quickly after wetting |
+For a production bundle, use Node 22, run `npm ci`, `npm run typecheck`, `npm run lint` and `npm run build`. Publish the contents of `dist/`. All dependencies are development-only. The build checks local media and module references, Editorial JSON and the Commercial posters and film paths before copying files. No remote deployment was performed.
 
 ## Verification
 
-| Check | Result | Observation |
+| Check | Result | Evidence |
 | --- | --- | --- |
-| Underwater light and depth | Pass | Red fog, moving shafts, caustics, suspended particles and soft distant sheets |
-| Travel | Pass | All 28 stops and projected centers reachable on desktop and emulated portrait phone |
-| Approach and focus pull | Pass | Approach settled in 1.09–1.10 s in 30, 60 and 120 Hz simulations, next print in 1.06–1.07 s |
-| Local development and single drop | Pass | Distant pixels stayed dry during a stroke. One central drop reached the color original in about 11 s. A corner drop on a narrow sheet took about 24 s to develop |
-| Color reveal | Pass | Original URL, correct aspect ratio, no CSS filter |
-| Persistence | Pass | Partial stroke resumed after switching away. Finished image survived return and reload |
-| 60 fps target and console | Pass | M1 Pro, Chromium headless shell with Metal, 1440 × 900 CSS pixels, DPR 1 and 2. About 120 animation callbacks/s during travel and rubbing, no console errors |
+| a. Collection | Pass | 32 distinct IDs and 32 camera stops, matching 23 + 5 + 4. A test-only filled slot produced a 24th Photo, 33 total, with the remaining empty slots absent. |
+| b. Image on every active fabric | Pass | Compared frames with and without the image pass at all 32 stops. Every work produced visible image detail. Field initialization waits for decoded thumbnails. |
+| c. Self-emission and local color | Pass | For a cyan work the measured RGB contributions were +[2,20,23] from its halo and +[1,13,15] from its haze. Its nearby particles gained about [2,17,19]. |
+| d. Dissolved black backgrounds | Pass | For Photo 21 all 493 sampled black points matched the water behind them. Bright subject points differed by about 149 levels on an 8-bit channel. Desktop and emulated touch tests passed through nearly black areas. |
+| e. Approach bloom | Pass | At 49 corresponding points on the same work, mean luminance rose from 65 to 91 out of 255 and normalized chroma from 0.34 to 0.51 on approach from 4.25 to 2.57 units. |
+| f. Local and automatic development | Pass | A dragged stroke connected its endpoints, left a remote patch dry and continued moving after release. Color followed the wet edge by 0.37–0.47 s at sampled sites. Hands-free development completed across every tested mask texel by 2.27 s. Measured DOM handoff on the first portrait at 2.38–2.39 s after arrival, or 2.39 s with the original request deliberately held back. |
+| g. 60 fps target | Pass on tested laptop | Apple M1 Pro, native Metal in headless Chromium, 1440 × 900 CSS px, DPR 1 and 2. About 120 animation callbacks/s idle and 119.7/s traveling through all 32. Travel frame interval median 8.3 ms, 95th percentile 9.1 ms. Full 900 particles. Artificial slowdown triggered a reduction to 450 particles and disabled shafts. |
 
-The performance test measures browser animation timing over seven seconds per task. During forced slowdown, a rolling two-second mean above 20 ms cut particles from 900 to 450 and disabled shafts. Pixel ratio is capped at 2. The stationary DOM original and hidden tabs suspend animation. Additional checks covered phone gestures, flash, eviction, rapid navigation, normal reload, graphics fallback, reduced motion and LIGHT/DARK. Safari and physical phones remain unverified.
+Also tested all 32 pick targets on desktop and a 390 × 844 emulated phone, playback of all four original movies and their project links, arrows, Escape, local flash and solarization without dismissing, normal reload, missing WebGL and reduced motion. The clean DOM view suspends the render loop. Browser timing measures animation callbacks on the tested hardware. Physical display presentation, Safari and physical phones were not measured.
 
-TypeScript checkJs and ESLint recommended rules passed. No dependency manifest or build script exists. Static validation covers references in 13 HTML pages, the versioned module graph, Python preview server syntax and the Git archive. Cloudflare's hosted email decoder is outside this checkout.
+Installation, TypeScript checkJs, ESLint and the static build passed. The build produced 92 deployable files, checked 206 local references and preserved all 13 HTML pages. A separate HTTP test served the built directory and opened an original at 3659 × 4735 px.

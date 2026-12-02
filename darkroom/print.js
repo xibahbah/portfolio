@@ -1,38 +1,25 @@
 import { Atmosphere, atmosphere } from './atmosphere.js';
-import { EXPOSURE } from './developer.js';
-import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET, SPACE } from './config.js';
+import { CLOTH_MESH, DRAPE } from './camera.js';
+import { ALPHA_FROM_LUMA, FABRIC, SPACE } from './config.js';
 
-const material = SAFELIGHTS[SAFELIGHT_PRESET];
-const inset = 2 * PRINT.border;
-
-export function paperAspect(photoAspect) {
-  return photoAspect <= 1 ?
-    1 / ((1 - inset) / photoAspect + inset) :
-    (1 - inset) * photoAspect + inset;
-}
-
-const columns = 16, rows = 20;
+const {columns, rows} = CLOTH_MESH;
 
 const vertex = `#version 300 es
   uniform mat4 uViewProjection, uModel;
-  uniform vec2 uSize, uPhases;
+  uniform vec2 uSize, uPhases, uLag;
   uniform float uTime, uSway;
   out vec2 uv;
-  out vec3 world, normal;
+  out vec3 world;
   out float depth;
+  ${DRAPE}
   void main() {
     int tri = gl_VertexID / 6, corner = gl_VertexID % 6;
-    // Top-left UV with counterclockwise triangles when seen from the front.
     const vec2 corners[6] = vec2[6](vec2(0,0), vec2(0,1), vec2(1,0),
                                     vec2(1,0), vec2(0,1), vec2(1,1));
     uv = (vec2(tri % ${columns}, tri / ${columns}) + corners[corner]) / vec2(${columns}, ${rows});
-    float w1 = uv.y * 2.2 + uTime * 0.60 + uPhases.x;
-    float w2 = uv.x * 3.1 + uTime * 0.45 + uPhases.y;
-    float swell = (sin(w1) * 0.025 + sin(w2) * 0.012) * uSway;
     vec2 local = (uv - 0.5) * uSize * vec2(1, -1);
-    world = (uModel * vec4(local, swell, 1)).xyz;
-    vec2 slope = vec2(0.0372 * cos(w2), -0.055 * cos(w1)) * uSway / uSize;
-    normal = mat3(uModel) * normalize(vec3(-slope, 1));
+    float z = drape(uv, uTime, uPhases.x, uPhases.y, uSway, uLag);
+    world = (uModel * vec4(local, z, 1)).xyz;
     gl_Position = uViewProjection * vec4(world, 1);
     depth = gl_Position.w;
   }
@@ -40,78 +27,92 @@ const vertex = `#version 300 es
 
 const faceShader = `
   ${atmosphere}
-  ${EXPOSURE}
-  in vec3 world, normal;
+  in vec3 world;
   in float depth;
   uniform vec3 uEye;
-  uniform vec2 uSize, uLatent;
-  uniform float uSelected, uVisible;
+  uniform float uSelected, uVisible, uFlash;
   uniform bool uHasState;
-  uniform float uFixed;
   uniform sampler2D uPhoto, uState;
 
   void main() {
     vec2 screen = gl_FragCoord.xy / uScreen;
     float dist = length(world - uEye);
     float away = max(0.0, uFocus - uSelected);
-    float b = clamp(abs(depth - uFocusDistance) / 3.0 + 0.75 * away, 0.0, 1.0);
-    float shortSide = min(uSize.x, uSize.y);
-    vec2 edge = min(uv, 1.0 - uv) * uSize;
+    float b = clamp(abs(depth - uFocusDistance) / 3.0 + 0.75*away, 0.0, 1.0);
+    vec2 edge = min(uv, 1.0 - uv);
     float d = min(edge.x, edge.y);
-    float aa = max(fwidth(d), 0.00001);
-    float blur = 0.095 * shortSide * b*b;
-    float opacity = smoothstep(0.0, aa + blur, d) * uVisible;
-    if (opacity < 0.004) discard;
+    float feather = float(${FABRIC.edge}) + 0.07*b*b;
+    float edgeAlpha = smoothstep(0.0, max(fwidth(d), feather), d);
 
-    vec3 state = vec3(0, uLatent);
-    vec2 gradient = vec2(0);
-    if (uHasState) {
-      state = texture(uState, uv).rgb;
-      if (uFixed < 1.0) {
-        vec2 h = 1.0 / vec2(textureSize(uState, 0));
-        gradient = vec2(texture(uState, uv + vec2(h.x, 0)).r - texture(uState, uv - vec2(h.x, 0)).r,
-                        texture(uState, uv + vec2(0, h.y)).r - texture(uState, uv - vec2(0, h.y)).r);
-      }
-    }
-    gradient *= 1.0 - uFixed;
-    float wet = state.r * (1.0 - uFixed);
-    float border = shortSide * ${PRINT.border};
-    vec2 photoUV = ((uv - 0.5) * uSize) / (uSize - 2.0 * border) + 0.5;
-    vec2 texels = photoUV * vec2(textureSize(uPhoto, 0));
+    vec2 texels = uv * vec2(textureSize(uPhoto, 0));
     float footprint = max(length(dFdx(texels)), length(dFdy(texels)));
-    float lod = max(0.0, log2(max(footprint, 0.001))) + b * float(${SPACE.blur});
-    vec3 rgb = textureLod(uPhoto, photoUV + gradient * 0.004, lod).rgb;
-    float Lt = printTone(rgb, state.b);
-    float p = mix(exposure(Lt, state.g, uv), 1.0, uFixed);
-    float inner = gl_FrontFacing ? smoothstep(border - aa - blur, border + aa + blur, d) : 0.0;
-    float ghost = mix(1.0, Lt, ${PRINT.ghost});
-    float paperLum = mix(1.0, mix(ghost, Lt, p), inner);
-    vec3 paper = mix(vec3(${material.ink}), vec3(${material.paper}), paperLum);
+    float lod = max(0.0, log2(max(footprint, 0.001))) + b*float(${SPACE.blur});
+    vec3 rgb = textureLod(uPhoto, uv, lod).rgb;
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    float luminance = dot(rgb, luma);
+    float coverage = ${ALPHA_FROM_LUMA ? 'smoothstep(0.02, 0.12, luminance)' : '1.0'};
+    float opened = smoothstep(0.72, 1.0, uSelected);
+    float alpha = mix(edgeAlpha*mix(coverage, 1.0, opened), 1.0, uLight) * uVisible;
+    if (alpha < 0.001) discard;
 
-    // A moving caustic projected vertically from the surface. It stays in
-    // the water's coordinate system as sheets tilt and flex through the light.
+    // The film itself emits its image. It blooms into its own colors in
+    // the near field while the surrounding developer stays dark.
+    float bloom = 1.0-smoothstep(2.1, 4.0, dist);
+    // Intensity and attenuation act on light energy. Applying them to
+    // gamma-encoded photo values would hide the darker fabric in the fog.
+    vec3 linearPhoto = pow(rgb, vec3(2.2));
+    vec3 emitted = mix(vec3(dot(linearPhoto, luma)), linearPhoto, mix(0.40, 1.0, bloom)) * mix(0.45, 1.0, bloom);
+    float liquid = uHasState ? texture(uState, uv).g : 0.0;
+    vec3 mono = vec3(mix(0.12, 0.80, luminance));
+    emitted = mix(emitted, mix(pow(mono, vec3(2.2)), linearPhoto, liquid), opened);
+
+    // A downward projection of moving light onto the draped fabric.
     vec2 projected = world.xz * vec2(0.43, 2.23) + uTime * vec2(0.014, -0.009);
-    // Refract the downward projection slightly with depth. On upright,
-    // focused sheets this keeps the light from forming straight stripes.
-    projected += vec2(0.032, 0.057) *
-      sin(world.y * vec2(4.2, 6.7) + 0.4*uTime + projected.yx * 5.0);
-    float caustic = texture(uLightMap, fract(projected)).g;
-    float height = smoothstep(-1.65, 1.65, world.y);
-    vec3 n = normalize(gl_FrontFacing ? normal : -normal);
-    float facing = max(0.0, dot(n, normalize(vec3(0.53, 1, 0.6))));
-    float beam = texture(uLightMap, screen).r;
-    float lighting = (1.10 + 0.37 * height + 0.40 * facing + 0.62 * beam)
-                   * (1.0 + caustic * mix(0.10, 0.35, height));
-    vec3 reflected = paper * lamp * lighting * (1.0 - 0.04 * wet);
-    reflected += lamp * 0.5 * smoothstep(0.010, 0.062, length(gradient));
-    reflected *= 1.0 - away * 0.65;
+    projected += vec2(0.032, 0.057)*sin(world.y * vec2(4.2, 6.7) + 0.4*uTime + projected.yx*5.0);
+    float c = 0.72*texture(uLightMap, fract(projected)).a
+            + 0.28*texture(uLightMap, fract(1.76*projected.yx + vec2(-0.012,0.017)*uTime)).a;
+    float amplitude = 0.5*mix(0.10, 0.35, smoothstep(-1.65, 1.65, world.y));
+    emitted *= (1.0 + c*amplitude) * (1.0 - 0.65*away);
 
+    vec3 water = texture(uLightMap, screen).rgb;
     float trans = transmission(dist);
-    vec3 water = haze(screen, beam);
-    vec3 fogged = mix(fogColor, reflected, trans)
-                + (water - fogColor) * (1.0 - trans);
-    vec3 lit = mix(vec3(1), rgb, inner);
-    color = vec4(finish(fogged, lit, screen), opacity);
+    vec3 film = (1.0-exp(-1.4*emitted*trans)) / (1.0-exp(-1.4));
+    vec3 projectedLight = pow(max(film, vec3(0)), vec3(1.0/2.2));
+    vec3 outRGB = finish(water*(1.0-trans), rgb, screen) +
+      projectedLight*vignette(screen)*(1.0-uLight)*(1.0-uFade);
+    // A brief photographic reversal follows the local white flash.
+    // It never feeds back into the liquid mask or another fabric.
+    float reversal = 2.4 * uFlash * (1.0-uFlash);
+    vec3 solar = 1.0 - abs(2.0 * clamp(outRGB, 0.0, 1.0) - 1.0);
+    color = vec4(mix(mix(outRGB, solar, reversal), vec3(1.0), uFlash), alpha);
+  }
+`;
+
+const haloVertex = `#version 300 es
+  uniform mat4 uViewProjection, uModel;
+  uniform vec2 uSize;
+  out vec2 uv;
+  out float depth;
+  void main() {
+    uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    vec2 xy = (uv-0.5) * uSize * float(${FABRIC.haloScale});
+    gl_Position = uViewProjection * uModel * vec4(xy, -0.08, 1);
+    depth = gl_Position.w;
+  }
+`;
+
+const haloShader = `
+  ${atmosphere}
+  uniform vec3 uDominant;
+  uniform float uVisible;
+  in float depth;
+  void main() {
+    vec2 q = (uv-0.5)*2.0;
+    float r = dot(q,q);
+    float gaussian = exp(-2.8*r) * (1.0-smoothstep(0.55, 1.0, r));
+    float a = float(${FABRIC.haloAlpha}) * gaussian * uVisible *
+      sqrt(transmission(depth)) * (1.0-uLight) * (1.0-uFade);
+    color = vec4(uDominant * vignette(gl_FragCoord.xy/uScreen), a);
   }
 `;
 
@@ -120,6 +121,7 @@ export class Print {
     this.gpu = gpu;
     this.space = new Atmosphere(gpu);
     this.face = gpu.program(faceShader, vertex);
+    this.halo = gpu.program(haloShader, haloVertex);
     this.photos = new Map();
     this.focused = null;
   }
@@ -133,7 +135,7 @@ export class Print {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    // Match the bitmap's first row to the top of the paper.
+    // Match the bitmap's first row to the top of the fabric.
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -166,12 +168,12 @@ export class Print {
       uScreen: [gl.drawingBufferWidth, gl.drawingBufferHeight], uLightMap: this.space.map.texture,
       uFocusDistance: focusDistance, uFocus: focus, uFlash: flash, uFade: fade, uLight: light
     };
+    this.space.sources(prints, scene, shared);
     this.space.draw(scene, shared);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    // Draw from far to near so soft, translucent edges reveal the next sheet.
+    // Far-to-near blending lets deeper images, pools of color and particles
+    // show through the unlit areas of the nearer fabric.
     const visible = [];
     for (const p of prints) {
       const m = p.model;
@@ -183,19 +185,36 @@ export class Print {
       if (z > 0 && z < 15 && visibility > 0.001) visible.push({p, z, visibility});
     }
     visible.sort((a, b) => b.z - a.z);
-    for (const {p, visibility} of visible) {
-      const focused = this.focused?.id === p.id && selectedId === p.id;
+    let far = {plane:[0,0,1,-80], bounds:[80,80]};
+    for (const {p, z, visibility} of visible) {
+      const selected = p.id === selectedId;
+      const focused = this.focused?.id === p.id && selected;
       const photo = focused ? this.focused.texture : this.photos.get(p.id);
       if (!photo) continue;
       const state = developer.texture(p);
+      const m = p.model;
+      const limit = 0.5 * (Math.abs(m[2]) * p.width + Math.abs(m[6]) * p.height);
+      const plane = [m[8], m[9], m[10],
+        m[8]*(m[12]-eye[0]) + m[9]*(m[13]-eye[1]) + m[10]*(m[14]-eye[2])];
+      const section = {plane, bounds: [z-limit, z+limit]};
+      this.space.drawParticles(scene, shared, section, far);
+      far = section;
+      const pose = {
+        ...shared, uModel: m, uSize: [p.width,p.height], uPhases: [p.phase,p.phase2],
+        uSway: scene.reduced ? 0 : p.sway, uLag: p.lag, uDominant: p.dominant,
+        uVisible: visibility*(selected ? 1 : 1-light)
+      };
+      if (light < 1) {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        this.gpu.draw(this.halo, null, pose);
+      }
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       this.gpu.draw(this.face, null, {
-        ...shared, uPhoto: photo, uState: state || photo, uHasState: Boolean(state),
-        uSize: [p.width, p.height], uPhases: [p.phase, p.phase2], uSway: scene.reduced ? 0 : p.sway,
-        uModel: p.model, uFixed: p.fixed, uLatent: [p.dev, p.solar], uSelected: p.focus,
-        uVisible: visibility * (p.id === selectedId ? 1 : 1 - light)
+        ...pose, uPhoto: photo, uState: state || photo, uHasState: Boolean(state),
+        uSelected: p.focus, uFlash: selected ? flash : 0
       }, gl.TRIANGLES, 6 * columns * rows);
     }
-    if (light < 0.999) this.space.drawParticles(scene, shared);
+    this.space.drawParticles(scene, shared, {plane:[0,0,1,0],bounds:[0,0]}, far);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
   }

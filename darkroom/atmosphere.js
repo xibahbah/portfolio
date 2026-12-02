@@ -1,12 +1,18 @@
-import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET, SPACE } from './config.js';
+import { FABRIC, PRINT, SPACE } from './config.js';
 
-const lamp = SAFELIGHTS[SAFELIGHT_PRESET];
+const sourceCount = 10;
+const lights = `
+  uniform vec4 uSource[${sourceCount}];
+  uniform vec3 uColor[${sourceCount}];
+  const float radius = float(${FABRIC.tintRadius});
+`;
 
-// One small texture holds the light scattered along the view ray in R and a
-// tile of projected caustic light in G. Both vary slowly compared with pixels.
+// RGB stores light scattered along each view ray. A holds a tile of caustics.
 const lightShader = `
   uniform float uTime, uShafts;
   uniform vec3 uEye;
+  uniform vec2 uLens;
+  ${lights}
 
   float hash(float x) {
     return fract(sin(x * 14.21 + 7.41) * 12383.2);
@@ -32,7 +38,9 @@ const lightShader = `
     float streaks = 0.42 + 0.68 * noise(q * 63.0 + t)
                          + 0.38 * noise(q * 175.0 - t * 0.6);
     float attenuation = exp(1.82 * (uv.y - 1.0) - q * q * 0.44);
-    return uShafts * light * streaks * attenuation;
+    float billow = 0.65 * noise(uv.y * 2.4 + q*4.0 + t*0.35)
+                 + 0.35 * noise(uv.y * 5.5 - q * 9.0 - t*0.51);
+    return uShafts * light * streaks * attenuation * (0.65 + 0.70 * billow);
   }
 
   // Distort a periodic Voronoi lattice. Bands of converging light follow
@@ -58,40 +66,49 @@ const lightShader = `
     return 1.0 / (1.0 + 210.0 * gap*gap);
   }
   void main() {
-    color = vec4(beams(), caustic(), 0, 1);
+    vec3 ray = normalize(vec3((uv * 2.0 - 1.0) / uLens, -1.0));
+    float shaft = beams();
+    vec3 fog = vec3(0.025, 0.006, 0.004);
+    float higher = 0.19 + 1.65 * uv.y * uv.y;
+    float aboveRight = 0.64 * smoothstep(0.24, 1.0, uv.x) * uv.y;
+    vec3 scatter = fog * (higher + aboveRight) + vec3(0.50, 0.15, 0.105) * shaft;
+    // Integrate the colored medium inside each two-unit influence sphere.
+    // The density falls quadratically from its center and is zero outside.
+    for (int i = 0; i < ${sourceCount}; i++) {
+      vec3 to = uSource[i].xyz - uEye;
+      float along = dot(ray, to);
+      vec3 offset = to - ray*along;
+      float halfChord = sqrt(max(0.0, radius*radius - dot(offset, offset)));
+      float begin = clamp(-along, -halfChord, halfChord);
+      float chord = (halfChord*halfChord*(halfChord-begin)
+                    - (halfChord*halfChord*halfChord-begin*begin*begin)/3.0) / (radius*radius);
+      float falloff = exp(-0.12 * max(along, 0.0));
+      float layers = 0.72 + 0.28 * noise(ray.x*4.3 + ray.y*6.1 + uEye.z*0.3 + uTime*0.17);
+      scatter += uColor[i] * chord * layers * falloff * uSource[i].w * 0.039;
+    }
+    float c = caustic();
+    color = vec4(scatter, c);
   }
 `;
 
-// Background and distant paper converge to the same illuminated fog.
 export const atmosphere = `
   uniform sampler2D uLightMap;
   uniform vec2 uScreen;
-  uniform float uTime, uFocus, uFocusDistance, uLight, uFade, uFlash;
-  const vec3 lamp = vec3(${lamp.light});
-  const vec3 fogColor = vec3(0.05, 0.006, 0.004);
-
+  uniform float uTime, uFocus, uFocusDistance, uLight, uFade;
   float transmission(float dist) {
     float d = dist * float(${SPACE.fog});
     return exp(-d*d);
-  }
-  vec3 haze(vec2 screen, float shaft) {
-    float gradient = 0.19 + 1.65 * screen.y * screen.y;
-    float glow = 0.64 * smoothstep(0.24, 1.0, screen.x) * screen.y;
-    return fogColor * (gradient + glow) + lamp * shaft;
   }
   float vignette(vec2 screen) {
     return 1.0 - 0.36 * smoothstep(0.23, 0.72, length(screen - 0.5));
   }
   vec3 finish(vec3 radiance, vec3 lit, vec2 screen) {
     vec3 rgb = (1.0 - exp(-1.4 * radiance)) * vignette(screen);
-    // Raise the display response only in the light, keeping the deep
-    // developer and the darkest ink black while paper approaches pale pink.
-    rgb = mix(rgb, sqrt(max(rgb, vec3(0.0))), 0.78 * smoothstep(0.04, 0.68, rgb.r));
+    float peak = max(max(rgb.r, rgb.g), rgb.b);
+    rgb = mix(rgb, sqrt(max(rgb, vec3(0.0))), 0.78 * smoothstep(0.04, 0.68, peak));
     vec3 g = fract(vec3(gl_FragCoord.xy, floor(uTime * 24.0)) * 0.1031);
     g += dot(g, g.yzx + 33.33);
-    float n = fract((g.x + g.y) * g.z) - 0.5;
-    rgb += n * float(${SPACE.grain}) * (0.32 + 0.68 * rgb.r);
-    rgb = mix(rgb, vec3(1), uFlash);
+    rgb += (fract((g.x + g.y) * g.z) - 0.5) * float(${SPACE.grain}) * (0.32 + 0.68 * peak);
     return mix(rgb, lit, uLight) * (1.0 - uFade);
   }
 `;
@@ -99,8 +116,7 @@ export const atmosphere = `
 const backgroundShader = `
   ${atmosphere}
   void main() {
-    vec3 water = haze(uv, texture(uLightMap, uv).r);
-    color = vec4(finish(water, vec3(${PRINT.litBackground}), uv), 1);
+    color = vec4(finish(texture(uLightMap, uv).rgb, vec3(${PRINT.litBackground}), uv), 1);
   }
 `;
 
@@ -109,6 +125,10 @@ const particleVertex = `#version 300 es
   uniform vec3 uEye;
   uniform vec2 uScreen;
   uniform float uTime, uFocusDistance;
+  ${lights}
+  uniform vec4 uFarPlane, uNearPlane;
+  uniform vec4 uBounds;
+  out vec3 dye;
   out vec2 uv;
   out float intensity, blur, dist;
 
@@ -136,6 +156,21 @@ const particleVertex = `#version 300 es
     dist = length(relative);
     gl_Position = uViewProjection * vec4(uEye + relative, 1);
     float depth = max(0.4, gl_Position.w);
+    vec3 ray = relative / depth;
+    // Composite particles in the intervals between tilted, translucent panels.
+    float zNear = clamp(uNearPlane.w / min(-0.01, dot(ray, uNearPlane.xyz)), uBounds.x, uBounds.y);
+    float zFar = clamp(uFarPlane.w / min(-0.01, dot(ray, uFarPlane.xyz)), uBounds.z, uBounds.w);
+    if (gl_Position.w <= zNear || gl_Position.w > zFar) {
+      gl_Position = vec4(2, 2, 2, 1);
+      gl_PointSize = 1.0;
+      return;
+    }
+    vec3 position = relative + uEye;
+    dye = vec3(0.28, 0.10, 0.085);
+    for (int i=0; i<${sourceCount}; i++) {
+      float amt = 1.0 - smoothstep(0.0, radius, length(position-uSource[i].xyz));
+      dye += 2.0 * uColor[i] * (amt * uSource[i].w);
+    }
     blur = clamp(abs(depth - uFocusDistance) / 3.0, 0.0, 1.0);
     float size = (0.010 + 0.014 * rnd.x*rnd.x + 0.025 * blur*blur) / depth;
     gl_PointSize = clamp(size * uScreen.y, 2.0, 0.038 * uScreen.y);
@@ -150,6 +185,7 @@ const particleVertex = `#version 300 es
 const particleShader = `
   ${atmosphere}
   in float intensity, blur, dist;
+  in vec3 dye;
   void main() {
     float r = 2.0 * length(gl_PointCoord - 0.5);
     float disc = 1.0 - smoothstep(0.28, 0.93, r);
@@ -157,7 +193,7 @@ const particleShader = `
     float scatter = 0.68 + 0.25 * uv.y + 4.5 * texture(uLightMap, uv).r;
     float amount = mix(core, disc, blur) * intensity * scatter * transmission(dist)
                  * vignette(uv) * (1.0 - 0.68 * uFocus) * (1.0 - uLight) * (1.0 - uFade);
-    color = vec4(lamp * amount, 1);
+    color = vec4(dye * amount, 1);
   }
 `;
 
@@ -165,12 +201,29 @@ export class Atmosphere {
   constructor(gpu) {
     this.gpu = gpu;
     this.map = gpu.target(320, 320);
+    this.positions = new Float32Array(4 * sourceCount);
+    this.colors = new Float32Array(3 * sourceCount);
     this.mapTime = -Infinity;
     this.mapEye = [Infinity, Infinity, Infinity];
     this.lastQuality = null;
     this.light = gpu.program(lightShader);
     this.water = gpu.program(backgroundShader);
     this.particles = gpu.program(particleShader, particleVertex);
+  }
+
+  // Send only nearby sources. Out-of-view items can still illuminate the water nearby.
+  sources(prints, scene, shared) {
+    const z = scene.eye[2], items = prints.filter(p => p.model[14] < z + FABRIC.tintRadius);
+    items.sort((a,b) => b.model[14] - a.model[14]);
+    this.positions.fill(0);
+    this.colors.fill(0);
+    items.slice(0, sourceCount).forEach((p, i) => {
+      this.positions.set([p.model[12], p.model[13], p.model[14], 1 - 0.65 * (scene.focus - p.focus)], i*4);
+      this.colors.set(p.dominant, i*3);
+    });
+    shared['uSource[0]'] = this.positions;
+    shared['uColor[0]'] = this.colors;
+    shared.uLens = [scene.viewProjection[0], scene.viewProjection[5]];
   }
 
   draw(scene, shared) {
@@ -187,13 +240,14 @@ export class Atmosphere {
     this.gpu.draw(this.water, null, shared);
   }
 
-  // Keep the sheets' depth buffer so suspended particles can pass behind them.
-  drawParticles(scene, shared) {
+  drawParticles(scene, shared, near, far) {
+    if (scene.light >= 0.999 || near.bounds[0] > 8.1) return;
     const {gl} = this.gpu;
     const count = scene.lowQuality ? Math.floor(SPACE.particles / 2) : SPACE.particles;
-    gl.depthMask(false);
+
     gl.blendFunc(gl.ONE, gl.ONE);
-    this.gpu.draw(this.particles, null, shared, gl.POINTS, 1, count);
-    gl.depthMask(true);
+    this.gpu.draw(this.particles, null, {
+      ...shared, uNearPlane: near.plane, uFarPlane: far.plane, uBounds: [...near.bounds, ...far.bounds]
+    }, gl.POINTS, 1, count);
   }
 }
