@@ -1,5 +1,6 @@
-import { grain, lighting } from './atmosphere.js';
 import { PRINT, REFLECTION, WATER } from './config.js';
+
+const horizon = 14, rings = 8;
 
 // Reflect the scene in world space before projecting it through the real
 // camera. This preserves the off-axis lens and the inspection camera tilt.
@@ -20,94 +21,121 @@ const waterVertex = `#version 300 es
   uniform vec3 uEye;
   uniform float uWidth;
   out vec2 uv;
-  out vec2 surface;
+  out vec3 ray;
   void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    surface = uEye.xz + vec2((corner.x*2.0-1.0)*uWidth,
-      mix(-float(${WATER.far}), 0.5, corner.y));
+    vec2 surface = uEye.xz + vec2((corner.x*2.0-1.0)*uWidth,
+      mix(-float(${horizon}), 0.5, corner.y));
     vec4 clip = uViewProjection * vec4(surface.x, float(${WATER.height}), surface.y, 1);
+    ray = vec3(surface.x,float(${WATER.height}),surface.y)-uEye;
     gl_Position = clip;
     uv = corner;
   }
 `;
 
 const waterFragment = `
-  in vec2 surface;
+  in vec3 ray;
   uniform vec2 uResolution, uPixel;
   uniform vec3 uEye, uLitBackground;
-  uniform float uTime, uLight;
-  uniform vec4 uWakes[6];
-  uniform sampler2D uMirror;
-  ${grain}
-  ${lighting}
+  uniform float uTime, uLight, uSpillLod;
+  uniform vec4 uWakes[${rings}];
+  uniform highp sampler2D uMirror;
+  const float TAU = 6.2831853;
 
-  vec2 hash2(vec2 p) {
-    vec3 h = fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
-    h += dot(h, h.yzx + 33.33);
-    return fract((h.xx+h.yz)*h.zy);
+  vec2 gradient(vec2 cell) {
+    vec3 h = fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
+    h += dot(h,h.yzx+33.33);
+    return 2.0*fract((h.xx+h.yz)*h.zy)-1.0;
   }
-  vec2 noise(vec2 p) {
-    vec2 c = floor(p), s = fract(p);
-    s = s*s*(3.0-2.0*s);
-    return mix(mix(hash2(c), hash2(c+vec2(1,0)), s.x),
-               mix(hash2(c+vec2(0,1)), hash2(c+vec2(1,1)), s.x), s.y)*2.0-1.0;
+
+  // Gradient noise and its analytic derivatives, with quintic interpolation.
+  vec3 noiseSlope(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 s = f*f*f*(f*(6.0*f-15.0)+10.0);
+    vec2 ds = 30.0*f*f*(1.0-f)*(1.0-f);
+    vec2 a = gradient(i), b = gradient(i+vec2(1,0));
+    vec2 c = gradient(i+vec2(0,1)), d = gradient(i+1.0);
+    float x = dot(a,f), y = dot(b,f-vec2(1,0));
+    float z = dot(c,f-vec2(0,1)), w = dot(d,f-1.0);
+    vec2 g = mix(mix(a,b,s.x),mix(c,d,s.x),s.y);
+    g += ds * vec2(mix(y-x,w-z,s.y),mix(z-x,w-y,s.x));
+    return vec3(g,mix(mix(x,y,s.x),mix(z,w,s.x),s.y));
   }
-  vec2 waveOffset() {
-    vec2 p = surface*vec2(1.54, 10.3);
-    vec2 n = (2.0*noise(p+vec2(0.11,-0.26)*uTime) +
-              noise(2.0*p.yx + vec2(-0.38,0.15)*uTime + 13.7))/3.0;
-    for (int i=0; i<6; i++) {
-      vec4 source = uWakes[i];
-      float age = uTime-source.z;
-      if (source.w <= 0.0 || age < 0.0 || age > 2.8) continue;
-      vec2 delta = surface-source.xy;
-      float r = length(delta);
-      float front = r-1.45*age;
-      float envelope = exp(-front*front*4.7-age*1.2);
-      n += delta/max(r,0.015)*sin(front*14.0)*envelope*source.w;
+
+  vec2 wave(vec2 p, float degrees, float wavelength, float slope, float speed) {
+    vec2 dir = vec2(sin(radians(degrees)),cos(radians(degrees)));
+    float cycles = (dot(p,dir)-speed*uTime)/wavelength;
+    // Suppress unresolved crests before they alias at the far edge.
+    float resolved = 1.0-smoothstep(.25,.50,fwidth(cycles));
+    return dir*(slope*resolved*sin(TAU*cycles));
+  }
+
+  vec3 normalAt(vec2 p) {
+    vec3 wind = noiseSlope(p*.25-vec2(.009,.018)*uTime);
+    float strength = mix(.25,1.1,smoothstep(-.24,.24,wind.z));
+    vec2 q = p + .075*wind.xy;
+    vec2 slope = wave(p,-12.,1.8,.015,.058) + wave(p,18.,2.9,.015,.062);
+    slope += strength*(wave(q,-39.,.45,.050,.22) + wave(q,6.,.31,.043,.17)
+                     + wave(q,33.,.23,.037,.13) + wave(q,-24.,.16,.030,.10)
+                     + .021*noiseSlope(p*3.7-vec2(.04,.28)*uTime).xy);
+    for (int i=0; i<${rings}; i++) {
+      vec4 wake = uWakes[i];
+      float age = uTime-wake.z;
+      if (wake.w<=0.0 || age<0.0 || age>=3.0) continue;
+      vec2 delta = p-wake.xy;
+      float r = length(delta), front = r-.6*age;
+      if (abs(front)>.32) continue;
+      float envelope = exp(-48.0*front*front)*(1.0-smoothstep(0.0,3.0,age));
+      slope += delta/max(r,.02)*(.115*wake.w*envelope*sin(front*34.0));
     }
-    return float(${WATER.ripple})*n*vec2(1.0,0.40);
+    return normalize(vec3(-slope.x,1.0,-slope.y));
   }
+
   void main() {
-    vec3 toEye = uEye-vec3(surface.x,float(${WATER.height}),surface.y);
-    float distanceToEye = length(toEye);
-    float reach = 1.0-smoothstep(7.8,float(${WATER.far}),distanceToEye);
-    float toHorizon = abs(toEye.z-float(${WATER.far}))/max(0.0001,fwidth(toEye.z));
-    float line = float(${WATER.horizon}) *
-      (1.0-smoothstep(0.0,1.75*uPixel.y*uResolution.y,toHorizon));
-    vec3 base = vec3(0.012+grain(uTime)+line);
-    if (reach <= 0.0) {
-      color = vec4(mix(base,uLitBackground,uLight),1);
-      return;
+    vec3 V = normalize(ray);
+    float distance = (float(${WATER.height})-uEye.y)/V.y;
+    vec3 P = uEye + distance*V;
+    float depth = uEye.z-P.z;
+    float farEdge = float(${horizon});
+    float reach = 1.0-smoothstep(11.5,farEdge,distance);
+    float edgePx = abs(depth-farEdge)/max(fwidth(depth),.0001);
+    float line = float(${WATER.horizon})*(1.0-smoothstep(0.0,2.5*uPixel.y*uResolution.y,edgePx));
+
+    vec3 N = normalAt(P.xz);
+    float F = .02+.98*pow(1.0-clamp(dot(N,-V),0.0,1.0),5.0);
+    float ambient = mix(.035,.012,clamp(reflect(V,N).y,0.0,1.0));
+
+    // The target is already mirrored about the water. Only this lookup
+    // uses screen UV. Alpha encodes height above the reflected object's base.
+    vec2 offset = N.xz*vec2(.03,.20);
+    vec2 at = gl_FragCoord.xy/uResolution + offset;
+    float height = textureLod(uMirror,at,1.0).a*3.0;
+    float near = 1.0-smoothstep(1.5,farEdge,depth);
+    float roughness = mix(.10,1.0,near*smoothstep(.0,.65,height));
+    float spread = .07*roughness;
+    // Filter each stratum to avoid eight visible replicas of thin strokes.
+    float lod = max(0.0,log2(spread*uResolution.y*.055));
+    vec3 light = vec3(0);
+    float weights = 0.0;
+    for (int i=0; i<8; i++) {
+      float jitter = clamp(dot(N.xz,vec2(float(i%3)-1.0,float(i%2)*2.0-1.0))*2.0,-.38,.38);
+      float t = (float(i)-3.5+jitter)*.25;
+      float weight = exp(-2.8*t*t);
+      vec2 tap = at + vec2(offset.x*t*roughness,t*spread);
+      vec4 src = textureLod(uMirror,tap,lod);
+      // Gaps in the mirror see the sky, including rays beyond its bounds.
+      bool empty = dot(src,vec4(1))==0.0 || any(lessThan(tap,vec2(0))) || any(greaterThan(tap,vec2(1)));
+      vec3 rgb = empty ? vec3(ambient) : src.rgb;
+      light += weight*rgb*rgb;
+      weights += weight;
     }
-    vec2 coord = gl_FragCoord.xy/uResolution + waveOffset();
-    // Mirror alpha carries the original surface distance to the panel's
-    // lower edge, in three-world-unit increments. Blur grows from its base.
-    vec4 source = texture(uMirror, coord);
-    float radius = 0.55 + min(2.4, source.a*3.0)*3.25;
-    vec2 kernel = radius*uPixel*vec2(1.15,0.66);
-    vec3 mirror = source.rgb * 0.28;
-    const vec2 taps[3] = vec2[3](vec2(.90,.05),vec2(-.42,.82),vec2(-.46,-.78));
-    for (int i = 0; i<3; i++) {
-      vec2 offset = kernel*taps[i];
-      mirror += .12*(texture(uMirror,coord+offset).rgb + texture(uMirror,coord-offset).rgb);
-    }
-    float cosTheta = clamp(toEye.y/distanceToEye,0.0,1.0);
-    float fresnel = 0.70 + 0.30*pow(1.0-cosTheta,5.0);
-    vec3 reflected = mirror*float(${WATER.brightness})*fresnel*reach;
-    // Soft pools sit directly under and a little in front of each print.
-    // They and the horizon are confined to this plane by the depth buffer.
-    vec3 spill = vec3(0);
-    for (int i=0; i<sources; i++) {
-      float width = uPanel[i].w;
-      if (width<=0.0) continue;
-      vec2 delta = surface - uPanel[i].xz - vec2(0,0.20);
-      vec2 q = delta / vec2(width*0.75,0.38+0.28*width);
-      spill += uColor[i].rgb*uColor[i].a*exp(-1.9*dot(q,q));
-    }
-    // Reserve contrast under the footer without a DOM overlay on any photo.
+    // Convert display RGB to approximate linear light (gamma 2)
+    // for the weighted average and Fresnel mix, then encode once.
+    vec3 body = vec3(.006);
+    vec3 water = sqrt(mix(body*body,light/weights,F));
+    water += .25*textureLod(uMirror,at,uSpillLod).rgb;
     float footer = smoothstep(24.0,108.0,gl_FragCoord.y/(uResolution.y*uPixel.y));
-    vec3 water = base + mix(0.22,1.0,footer)*(reflected + float(${WATER.spill})*spill*reach);
+    water = water*reach*mix(.22,1.0,footer) + line;
     color = vec4(mix(water,uLitBackground,uLight),1);
   }
 `;
@@ -120,7 +148,7 @@ export class Reflection {
     this.matrix = new Float32Array(16);
     this.lastCamera = new Float32Array(16);
     this.capturedAt = -Infinity;
-    this.wakes = new Float32Array(24);
+    this.wakes = new Float32Array(4*rings);
     this.slot = 0;
     this.lastTouch = null;
     this.touchTime = this.wakeTime = -Infinity;
@@ -128,7 +156,7 @@ export class Reflection {
 
   disturb(x,z,time,strength) {
     this.wakes.set([x,z,time,strength],4*this.slot);
-    this.slot = (this.slot+1)%6;
+    this.slot = (this.slot+1)%rings;
   }
 
   updateWakes(scene) {
@@ -155,6 +183,7 @@ export class Reflection {
   }
 
   draw(scene, drawMirrors, sources) {
+    void sources; // Keep the renderer interface. Spill now comes from the mirror.
     if (!this.plane || scene.light>=1) return;
     const {gl} = this.gpu;
     const width = Math.max(1,Math.ceil(gl.drawingBufferWidth/2));
@@ -162,6 +191,8 @@ export class Reflection {
     if (!this.target || width!==this.target.width || height!==this.target.height) {
       this.target?.dispose();
       this.target = this.gpu.target(width,height,{depth:true, bytes:true});
+      gl.bindTexture(gl.TEXTURE_2D,this.target.texture);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
       this.capturedAt = -Infinity;
     }
     gl.disable(gl.BLEND);
@@ -176,13 +207,16 @@ export class Reflection {
     if (!reuse) {
       this.gpu.clear(this.target);
       drawMirrors(this.target,reflectViewProjection(this.matrix,vp,WATER.height),true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.bindTexture(gl.TEXTURE_2D,this.target.texture);
+      gl.generateMipmap(gl.TEXTURE_2D);
       this.lastCamera.set(vp);
       this.capturedAt = now;
     }
     this.updateWakes(scene);
     this.gpu.draw(this.plane,null,{
-      ...sources, uMirror: this.target.texture, uEye: scene.eye, uViewProjection: scene.viewProjection,
-      uWidth: 2*WATER.far*Math.max(1,1/scene.viewProjection[0]),
+      uSpillLod: Math.max(0,Math.log2(height*.055)), uMirror: this.target.texture, uEye: scene.eye, uViewProjection: scene.viewProjection,
+      uWidth: 2*horizon*Math.max(1,1/scene.viewProjection[0]),
       uResolution: [gl.drawingBufferWidth,gl.drawingBufferHeight], uPixel: [1/scene.width,1/scene.height],
       uTime: scene.reduced ? 0 : scene.time, 'uWakes[0]': this.wakes,
       uLight: scene.light, uLitBackground: PRINT.litBackground

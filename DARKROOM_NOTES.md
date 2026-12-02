@@ -19,12 +19,33 @@ The LIGHT site’s Helvetica Neue stack is rasterized to transparent canvas text
 
 ## Where effects are drawn
 
-- The sky, 400 fine particles, water and lettering draw before the direct photographs. Particles brighten within 1 unit of a panel. Grain at 1.5% is confined to the background and water. There is no full-screen filter, panel tint, luma transparency or overlay on the image.
+- The sky, 400 fine particles, water and lettering draw before the direct photographs. Particles brighten within 1 unit of a panel. Grain at 1.5% is confined to the background behind the water. There is no full-screen filter, panel tint, luma transparency or overlay on the image.
 - Opaque panel interiors retain the distance gain from the previous pass, with 1 through 3 units, 0.25 at 9 and black at 14. Depth of field has a 2-unit sharp band and maximum mip bias 3. Whole-mesh picking includes black pixels and the outer edges.
 - The main WebGL2 canvas requests MSAA. At the silhouette only, premultiplied coverage transitions over roughly 1.5 physical pixels using `fwidth`. Textures use trilinear mipmaps and the supported maximum anisotropy up to 8×. At steep angles a small footprint-dependent mip correction prevents shimmer during minification. It has no effect on the flat inspection view. Both drawing-buffer dimensions track the CSS size times DPR, capped at 2, including display changes without a resize event.
-- `REFLECTION` enables the water at y = −1.4. The mirrored scene has a half-resolution color target and depth buffer. The mirror’s alpha channel records height above the base for the blur. Only the water samples the mirror, with brightness 0.55, Fresnel, two noise octaves at amplitude 0.02, and rings from the camera and pointer. It fades out by 10 units.
-- Each work lights a soft pool beneath and just in front of it, roughly 1.5 times its width and 0.12 intensity. Gray blends toward the work’s dominant hue with its saturation. A 16 × 16 sample excludes near-black values when estimating that hue. The horizon has intensity 0.04. Reflections dim at the bottom to keep footer text readable.
 - If the rolling two-second average frame interval exceeds 20 ms, a stationary mirror can be reused for up to 33 ms. Water continues to animate and the photographs keep their full drawing-buffer resolution.
+
+## Water plane revision
+
+Only the reflection module changed in the running site. The panel shader, layout, typography, camera and input handlers are unchanged. This section supersedes the earlier water settings and measurements.
+
+- Intersect the interpolated eye ray with y = −1.4. Evaluate two swells and four ripples around the +Z wind axis. Swell speeds of 0.058 and 0.062 units/s straddle 0.06 to keep all six speeds distinct. Analytic gradient noise breaks up the crests. A slower 4-unit wind field varies ripple intensity and bends propagation slightly. Subpixel waves fade before aliasing.
+- Keep eight world-space ring sources. Radial slopes expand at 0.6 units/s and reach zero at 3 s. Pointer picking retains its existing 10-unit reach. The visible water extends to 14 units, fading from 11.5. Reduced motion freezes the field and clears wakes.
+- The half-resolution mirror receives a mip chain on each refresh. Horizontal and vertical lookup offsets use normal slopes scaled by 0.03 and 0.20. Eight jittered Gaussian taps stretch vertically up to 7% of frame height. Mirror alpha records height above the base. Together with plane depth this keeps roughness near 0.1 at each base and raises it toward 1 in the foreground.
+- Mix body RGB 0.006 with reflected light by Schlick Fresnel. Use a gamma-2 approximation for linear-light averaging to preserve fine reflected strokes. Empty rays sample a sky from 0.035 to 0.012. Add a 0.25 coarse mip of the same distorted mirror for spill. Retain the faint horizon and footer fade. The previous color pools, grain on the water and horizontal wave offset are gone. Shared legacy brightness, ripple and spill settings are unused by this shader.
+
+### Water checks
+
+Typecheck, lint and build passed. The static build checked 215 references and all 32 works. All eight existing renderer checks passed. Desktop and emulated portrait captures had no WebGL errors.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| a. Irregular reflection | Pass | Gallery captures show broken crests alternating with calm stretches. Switching water off left all 513 interior samples of monochrome panels unchanged. |
+| b. Perspective | Pass | Visually confirmed finer waves at the far edge in the gallery and a diagnostic normal view. |
+| c. Vertical stretch | Pass | Reflected PHOTO strokes and bright photo detail are sharpest near their bases and soften vertically toward the viewer. |
+| d. Fresnel falloff | Pass | A centerline probe measured 0.56 in the far water and 0.075 in the foreground. |
+| e. Empty water | Pass | The faint horizon is visible. Empty water measured 7/255 in the distance and 2/255 nearby. |
+| f. Pointer rings | Pass | A single pointer wake changed an elliptical area spanning 402 × 137 px at 0.9 s and 715 × 257 px at 2 s. At 3.01 s the difference from still conditions was zero. |
+| g. Frame rate | Pass on the tested laptop | M1 Pro, Metal, headless Chromium, 1440 × 900 CSS. Travel averaged 120.0 and 119.7 animation callbacks/s at DPR 1 and 2. With GPU synchronization at DPR 2, the 95th percentile over 787 frames was 9.7 ms, maximum 28.1 ms. Physical display timing was not measured. |
 
 ## Collection and navigation
 
@@ -32,7 +53,7 @@ There are **23 Photo images, 5 Editorial pages and 4 Commercial films**. All 32 
 
 To add a Photo, put the file in `website/` and fill one of the 30 empty `photoSlots` in `gallery-data.js`, for example `{full: "website/new-photo.jpg", title: "Title"}`. Optional keys include `thumb`, `alt`, `width` and `height`. Empty slots are invisible, allocate no texture and take no input.
 
-## Local checks
+## Local checks from the previous gallery revision
 
 Start `python3 serve.py` and open [the gallery](http://127.0.0.1:8000/?mode=dark). The server sends no-cache headers. The import map versions the gallery modules. The [local WebGL tests](http://127.0.0.1:8000/scripts/check-render.html) report per-pixel color errors, opacity and rotated texture samples. The test page is excluded from production.
 
