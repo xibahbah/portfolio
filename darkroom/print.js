@@ -1,275 +1,242 @@
 import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET } from './config.js';
 
-// Fit the full-resolution color print inside the viewport.
+const lamp = SAFELIGHTS[SAFELIGHT_PRESET];
+const inset = 2 * PRINT.border;
+
+// The image reaches the border on all four sides, in both portrait and landscape.
+export function paperAspect(photoAspect) {
+  return photoAspect <= 1 ?
+    1 / ((1 - inset) / photoAspect + inset) :
+    (1 - inset) * photoAspect + inset;
+}
+
 export function paperLayout(width, height, photoWidth, photoHeight) {
-  const aspect = photoWidth / photoHeight;
-  const inset = PRINT.border;
-  const heightPerWidth = (1 - 2 * inset) / aspect + 2 * inset;
-  const paperWidth = Math.min(height * PRINT.paperHeight / heightPerWidth, width * PRINT.maxPaperWidth);
-  const paperHeight = paperWidth * heightPerWidth;
-  const border = paperWidth * inset;
-  const x = (width - paperWidth) / 2;
-  const y = (height - paperHeight) / 2;
+  const aspect = paperAspect(photoWidth / photoHeight);
+  const w = Math.min(height * PRINT.paperHeight * aspect, width * PRINT.maxPaperWidth);
+  const h = w / aspect;
+  const border = Math.min(w, h) * PRINT.border;
+  const x = (width - w) / 2;
+  const y = (height - h) / 2;
   return {
     width, height,
-    paper: { x, y, width: paperWidth, height: paperHeight },
-    photo: { x: x + border, y: y + border, width: paperWidth - 2 * border, height: paperHeight - 2 * border }
+    paper: {x, y, width: w, height: h},
+    photo: {x: x + border, y: y + border, width: w - 2 * border, height: h - 2 * border}
   };
 }
 
-// Atlas row zero, state row zero and DOM rectangles all start at the top.
-// Only the viewport framebuffer and the fluid fields have a bottom-left origin.
-function screenRect(rect, layout) {
-  return [rect.x / layout.width, rect.y / layout.height,
-    rect.width / layout.width, rect.height / layout.height];
-}
+const surface = `
+  uniform highp sampler2D uDye;
+  uniform vec2 uViewport, uPool;
+  uniform float uTime, uFlash, uLift, uLight;
+  const vec3 lamp = vec3(${lamp.light});
 
-function sheetUniforms(layout) {
-  return { uSheet: screenRect(layout.paper, layout), uClip: screenRect(layout.clip, layout) };
-}
-
-const coordinates = `
-  uniform vec4 uSheet, uClip;
-  vec2 flipY(vec2 p) { return vec2(p.x, 1.0 - p.y); }
-  bool inside(vec2 p, vec4 rect) {
-    return all(greaterThanEqual(p, rect.xy)) && all(lessThan(p, rect.xy + rect.zw));
+  // Only the fluid and screen UVs use a bottom-left origin.
+  vec2 screenPixels() {
+    return vec2(uv.x, 1.0 - uv.y) * uViewport;
   }
-  bool visible(vec2 screen) {
-    return inside(screen, vec4(0, 0, 1, 1)) && inside(screen, uClip);
+  float pool() {
+    return 1.0 - smoothstep(0.0, uViewport.y * ${PRINT.poolRadius}, distance(screenPixels(), uPool));
   }
-`;
-
-const tones = `
+  vec2 dyeSlope() {
+    vec2 texel = 1.0 / vec2(textureSize(uDye, 0));
+    float dx = texture(uDye, uv + vec2(texel.x, 0)).r - texture(uDye, uv - vec2(texel.x, 0)).r;
+    float dy = texture(uDye, uv + vec2(0, texel.y)).r - texture(uDye, uv - vec2(0, texel.y)).r;
+    return -vec2(dx, dy) * float(${PRINT.normalStrength});
+  }
   float hash(vec2 p) {
     vec3 h = fract(vec3(p.xyx) * 0.1031);
     h += dot(h, h.yzx + 33.33);
     return fract((h.x + h.y) * h.z);
   }
+  float grain() {
+    return (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
+  }
+`;
+
+const trayShader = `
+  ${surface}
+  uniform vec3 uRipple;
+
+  // Capillary waves share a distorted domain. Broad waves bend the shorter
+  // crests so the reflected lamp breaks into moving glints even at rest.
+  vec2 waves(vec2 p, float dye) {
+    vec2 bend = sin(vec2(dot(p, vec2(9, 7)), dot(p, vec2(-8, 13))) + uTime * vec2(0.36, -0.57));
+    p += bend * 0.026 + vec2(dye * 0.04);
+    vec4 phase = p.x * vec4(24, -38, 67, 35) + p.y * vec4(19, 53, 37, -146);
+    vec4 wave = cos(phase + vec4(0.78, -1.06, 1.34, 1.83) * uTime);
+    return vec2(dot(wave, vec4(0.105, -0.06, 0.052, 0.016)),
+                dot(wave, vec4(0.09, 0.108, 0.035, -0.074))) + 0.035 * bend;
+  }
+
+  float ring(vec2 delta) {
+    float age = uRipple.z;
+    if (age < 0.0) return 0.0;
+    float r = (length(delta) - age * ${PRINT.rippleSpeed}) / ${PRINT.rippleWidth};
+    return cos(r * 8.0) * exp(-r*r - age * ${PRINT.rippleDecay}) * ${PRINT.rippleStrength};
+  }
+
+  void main() {
+    vec2 p = uv * uViewport / uViewport.y;
+    vec2 delta = (screenPixels() - uRipple.xy) / uViewport.y;
+    delta.y = -delta.y;
+    float drop = ring(delta);
+    float dye = texture(uDye, uv).r;
+    vec2 stirred = dyeSlope();
+    vec2 slope = waves(p, dye) + stirred + drop * delta / max(length(delta), 0.0001);
+    vec3 n = normalize(vec3(slope, 1));
+
+    vec2 toLamp = (vec2(${PRINT.lightPosition}) - uv) * uViewport / uViewport.y;
+    vec3 L = normalize(vec3(toLamp, ${PRINT.lightHeight}));
+    vec3 H = normalize(L + vec3(0, 0, 1));
+    float facing = max(dot(n, H), 0.0);
+    float glint = pow(facing, float(${PRINT.specularPower})) * ${PRINT.specularStrength};
+    float sheen = pow(facing, 22.0) * 0.09;
+    float ridge = min(1.0, length(stirred) + abs(drop)) * max(dot(n, L), 0.0);
+    float reflection = glint + sheen + ridge * 0.28;
+    float spot = pool();
+    vec3 water = vec3(${lamp.tray}) + lamp * (reflection * (1.0 + 0.18 * spot) + 0.042 * spot);
+    water += lamp * grain() * (0.22 + reflection);
+    water *= 1.0 - ${PRINT.vignette} * smoothstep(0.35, 0.72, length(uv - 0.5));
+    water = mix(water, vec3(1), uFlash) * (1.0 - uLift);
+    color = vec4(mix(water, vec3(${PRINT.litBackground}), uLight), 1);
+  }
+`;
+
+// Extend the quad slightly beyond the paper to draw its shadow in stack order.
+const printVertex = `#version 300 es
+  out vec2 uv, local;
+  uniform vec2 uViewport, uSize, uCenter, uRotation;
+  uniform float uShadow;
+  void main() {
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5;
+    local = corner * (uSize + 6.0 * uShadow);
+    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
+    vec2 screen = (uCenter + rotation * local) / uViewport;
+    uv = vec2(screen.x, 1.0 - screen.y);
+    gl_Position = vec4(uv * 2.0 - 1.0, 0, 1);
+  }
+`;
+
+const printShader = `
+  ${surface}
+  in vec2 local;
+  uniform sampler2D uPhoto;
+  uniform vec2 uSize, uRotation, uOrigin;
+  uniform float uDev, uSolar, uOpacity, uShadow;
+
   float noise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = smoothstep(vec2(0), vec2(1), fract(p));
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
-               mix(hash(i + vec2(0, 1)), hash(i + vec2(1)), f.x), f.y);
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
   }
-  float printTone(vec3 rgb, float solar) {
+  float printTone(vec3 rgb) {
     float L = dot(rgb, vec3(${PRINT.luminance}));
-    float lt = mix(L, 4.0 * L * (1.0 - L) * ${PRINT.solarCurve}, solar);
+    float lt = mix(L, 4.0 * L * (1.0 - L) * ${PRINT.solarCurve}, uSolar);
     float edge = (L - ${PRINT.mackieCenter}) / ${PRINT.mackieWidth};
-    float mackie = solar * exp(-edge * edge) * ${PRINT.mackieStrength};
+    float mackie = uSolar * exp(-edge * edge) * ${PRINT.mackieStrength};
     return clamp(lt + mackie, 0.0, 1.0);
   }
-  float exposure(float tone, float dev, vec2 p) {
-    if (dev <= 0.0) return 0.0;
-    float density = 1.0 - tone;
-    float t0 = (1.0 - density) * ${PRINT.thresholdRange}
-      + (noise(p * float(${PRINT.noiseFrequency})) - 0.5) * ${PRINT.noiseAmplitude};
-    return smoothstep(0.0, 1.0, clamp((dev - t0) / ${PRINT.toneWidth}, 0.0, 1.0));
+  float exposure(float tone, vec2 paperUV) {
+    if (uDev <= 0.0) return 0.0;
+    if (uDev >= 1.0) return 1.0;
+    float spread = uDev * ${PRINT.spread} - distance(paperUV, uOrigin)
+      + (noise(paperUV * float(${PRINT.noiseFrequency})) - 0.5) * ${PRINT.noiseAmplitude};
+    float t0 = tone * ${PRINT.thresholdRange};
+    return smoothstep(0.0, 1.0, clamp((spread - t0) / ${PRINT.toneWidth}, 0.0, 1.0));
   }
-`;
 
-const developShader = `
-  uniform highp sampler2D uState, uDye;
-  uniform float uDt;
-  ${coordinates}
   void main() {
-    // A direct fetch preserves off-screen pixels through every ping-pong swap.
-    vec2 state = texelFetch(uState, ivec2(gl_FragCoord.xy), 0).rg;
-    vec2 screen = uSheet.xy + uv * uSheet.zw;
-    if (visible(screen)) {
-      float dye = texture(uDye, flipY(screen)).r;
-      state.r = min(1.0, state.r + dye * ${PRINT.developmentRate} * uDt);
-    }
-    color = vec4(state, 0, 1);
+    vec2 halfSize = 0.5 * uSize;
+    float border = min(uSize.x, uSize.y) * ${PRINT.border};
+    vec2 edge = halfSize - abs(local);
+    float d = min(edge.x, edge.y);
+    float aa = 0.5 * fwidth(local.x);
+    float mask = smoothstep(-aa, aa, d);
+    float printed = smoothstep(border - aa, border + aa, d);
+
+    mat2 inverseRotation = mat2(uRotation.x, -uRotation.y, uRotation.y, uRotation.x);
+    float wet = smoothstep(${PRINT.wetLow}, ${PRINT.wetHigh}, texture(uDye, uv).r);
+    vec3 n = normalize(vec3(dyeSlope(), 1));
+    vec2 photoUV = local / (uSize - 2.0 * border) + 0.5;
+    vec2 offset = inverseRotation * vec2(n.x, -n.y) * ${PRINT.refraction} * wet * (1.0 - uLift);
+    vec3 rgb = texture(uPhoto, photoUV + offset).rgb;
+    float tone = printTone(rgb);
+    float p = exposure(tone, local / uSize + 0.5);
+    float paperLum = mix(1.0, tone, printed * p);
+    float amount = mix(${PRINT.ambient}, 1.0, mix(pool(), 1.0, uLift));
+    vec3 paper = mix(vec3(${lamp.ink}), vec3(${lamp.paper}), paperLum);
+    vec3 dark = (paper + grain()) * lamp * amount;
+    vec3 lit = mix(vec3(1), rgb, printed);
+    vec3 face = mix(mix(dark, vec3(1), uFlash), lit, uLight);
+
+    vec2 shadowOffset = inverseRotation * ((uv - vec2(${PRINT.lightPosition})) * vec2(1, -1));
+    float outer = length(max(abs(local - shadowOffset * uShadow) - halfSize, 0.0)) / uShadow;
+    float shadow = exp(-outer * outer) * ${PRINT.shadowStrength} * (1.0 - uLight) * (1.0 - uFlash);
+    color = vec4(face * mask, mask + shadow * (1.0 - mask)) * uOpacity;
   }
 `;
-
-const flashShader = `
-  uniform highp sampler2D uAtlas, uState;
-  ${coordinates}
-  ${tones}
-  void main() {
-    vec2 state = texelFetch(uState, ivec2(gl_FragCoord.xy), 0).rg;
-    if (visible(uSheet.xy + uv * uSheet.zw)) {
-      float tone = printTone(texture(uAtlas, uv).rgb, state.g);
-      float p = exposure(tone, state.r, uv);
-      state.g = min(1.0, state.g + (1.0 - p) * ${PRINT.solarIncrement});
-      state.r = min(1.0, state.r + ${PRINT.flashDevelopment});
-    }
-    color = vec4(state, 0, 1);
-  }
-`;
-
-const finishShader = `
-  uniform highp sampler2D uState;
-  uniform vec4 uFrame;
-  ${coordinates}
-  void main() {
-    vec2 state = texelFetch(uState, ivec2(gl_FragCoord.xy), 0).rg;
-    if (inside(uv, uFrame)) state.r = 1.0;
-    color = vec4(state, 0, 1);
-  }
-`;
-
-const displayShader = `
-  uniform highp sampler2D uAtlas, uState, uDye;
-  uniform float uTime, uFlash;
-  uniform vec3 uInk, uPaper, uLight, uTray;
-  ${coordinates}
-  ${tones}
-  void main() {
-    vec2 screen = flipY(uv);
-    if (!visible(screen) || !inside(screen, uSheet)) {
-      color = vec4(mix(uTray, vec3(1), uFlash), 1);
-      return;
-    }
-    vec2 p = (screen - uSheet.xy) / uSheet.zw;
-    float dye = texture(uDye, uv).r;
-    vec2 texel = 1.0 / vec2(textureSize(uDye, 0));
-    float dx = texture(uDye, uv + vec2(texel.x, 0)).r - texture(uDye, uv - vec2(texel.x, 0)).r;
-    float dy = texture(uDye, uv + vec2(0, texel.y)).r - texture(uDye, uv - vec2(0, texel.y)).r;
-    vec3 n = normalize(vec3(-vec2(dx, dy) * float(${PRINT.normalStrength}), 1));
-    float wet = smoothstep(${PRINT.wetLow}, ${PRINT.wetHigh}, dye);
-
-    // Alpha masks out the gutters and the unprinted area around fitted photos.
-    // Offset Y in sheet space and compensate for tall mobile layouts.
-    vec4 source = texture(uAtlas, p);
-    vec2 atlasSize = vec2(textureSize(uAtlas, 0));
-    vec2 offset = vec2(n.x, -n.y * atlasSize.x / atlasSize.y) * ${PRINT.refraction} * wet;
-    vec4 shifted = texture(uAtlas, p + offset);
-    vec3 rgb = mix(source.rgb, shifted.rgb, shifted.a);
-    vec2 state = texture(uState, p).rg;
-    float tone = printTone(rgb, state.g);
-    float paperLum = mix(1.0, tone, exposure(tone, state.r, p) * source.a);
-
-    vec2 delta = uv - vec2(${PRINT.lightPosition});
-    float falloff = 1.0 / (1.0 + float(${PRINT.falloff}) * dot(delta, delta));
-    vec3 base = mix(uInk, uPaper, paperLum) * uLight * mix(${PRINT.ambient}, 1.0, falloff);
-    vec3 lightDir = normalize(vec3(-delta, ${PRINT.lightHeight}));
-    vec3 halfVector = normalize(lightDir + vec3(0, 0, 1));
-    float specular = pow(max(dot(n, halfVector), 0.0), float(${PRINT.specularPower})) * ${PRINT.specularStrength} * wet;
-    float edge = smoothstep(0.0, ${PRINT.wetLow}, dye) * (1.0 - smoothstep(${PRINT.wetLow}, ${PRINT.edgeEnd}, dye));
-    float stain = min(${PRINT.wetDarkening}, wet * ${PRINT.wetDarkening} + edge * ${PRINT.stainStrength});
-    base *= 1.0 - stain * (1.0 - paperLum);
-    float grain = (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
-    vec3 lit = mix(base, uLight, specular) + grain * uLight;
-    color = vec4(mix(lit, vec3(1), uFlash), 1);
-  }
-`;
-
-function equalFrames(a, b) {
-  return a.length === b.length && a.every(({id, cell}, i) => {
-    const other = b[i].cell;
-    return id === b[i].id && cell.x === other.x && cell.y === other.y &&
-      cell.width === other.width && cell.height === other.height;
-  });
-}
-
-function bounds(cell, target) {
-  return [
-    Math.round(cell.x * target.width), Math.round(cell.y * target.height),
-    Math.round((cell.x + cell.width) * target.width),
-    Math.round((cell.y + cell.height) * target.height)
-  ];
-}
-
-// Reprint each existing frame in its new position when the number of columns changes.
-function remap(gl, source, oldFrames, target, frames) {
-  const oldCells = new Map(oldFrames.map(frame => [frame.id, frame.cell]));
-  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source.fbo);
-  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.fbo);
-  for (const frame of frames) {
-    const cell = oldCells.get(frame.id);
-    if (!cell) continue;
-    gl.blitFramebuffer(...bounds(cell, source), ...bounds(frame.cell, target), gl.COLOR_BUFFER_BIT, gl.LINEAR);
-  }
-  if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not remap the contact sheet.');
-}
 
 export class Print {
   constructor(gpu) {
     this.gpu = gpu;
-    this.development = gpu.program(developShader);
-    this.solarization = gpu.program(flashShader);
-    this.completion = gpu.program(finishShader);
-    this.display = gpu.program(displayShader);
-    this.read = this.write = null;
-    this.frames = [];
-    this.atlasWidth = this.atlasHeight = 0;
-    const gl = gpu.gl;
-    this.atlas = gl.createTexture();
-    if (!this.atlas) throw new Error('Could not create the contact sheet.');
-    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    this.tray = gpu.program(trayShader);
+    this.display = gpu.program(printShader, printVertex);
+    this.photos = new Map();
+  }
+
+  setPhoto(id, bitmap) {
+    const gl = this.gpu.gl;
+    const texture = this.photos.get(id) || gl.createTexture();
+    if (!texture) throw new Error('Could not create a print texture.');
+    this.photos.set(id, texture);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  }
-
-  setAtlas(canvas, frames, savedTarget = null, savedFrames = null) {
-    const gl = this.gpu.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    if (this.atlasWidth === canvas.width && this.atlasHeight === canvas.height) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-      this.atlasWidth = canvas.width;
-      this.atlasHeight = canvas.height;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the print.');
+  }
+
+  draw(dye, prints, {width, height, pool, time, flash, ripple, lift, selectedId, light}) {
+    const gl = this.gpu.gl;
+    const shared = {
+      uViewport: [width, height], uPool: [pool.x, pool.y],
+      uTime: time, uFlash: flash, uDye: dye, uLift: lift, uLight: light
+    };
+    this.gpu.draw(this.tray, null, {
+      ...shared, uRipple: ripple ? [ripple.x, ripple.y, ripple.age] : [0, 0, -1]
+    });
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    let selected;
+    for (const print of prints) {
+      if (print.id === selectedId) selected = print;
+      else if (lift < 1) this.drawPrint(print, shared, false);
     }
-    if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the contact sheet.');
-
-    const scale = PRINT.stateLongSide / Math.max(canvas.width, canvas.height);
-    const width = Math.max(1, Math.round(canvas.width * scale));
-    const height = Math.max(1, Math.round(canvas.height * scale));
-    const source = savedTarget || this.read;
-    const previous = savedTarget ? savedFrames || frames : this.frames;
-    const same = source && width === source.width && height === source.height && equalFrames(previous, frames);
-    if (same && source === this.read) return;
-    if (this.read !== source) this.read?.dispose();
-    this.write?.dispose();
-    this.read = same ? source : this.gpu.target(width, height);
-    if (source && !same) {
-      remap(gl, source, previous, this.read, frames);
-      source.dispose();
-    }
-    this.write = this.gpu.target(width, height);
-    this.frames = frames;
+    if (selected) this.drawPrint(selected, shared, true);
+    gl.disable(gl.BLEND);
   }
 
-  reset() {
-    this.gpu.clear(this.read);
-    this.gpu.clear(this.write);
-  }
-
-  update(program, uniforms) {
-    this.gpu.draw(program, this.write, {uState: this.read.texture, ...uniforms});
-    [this.read, this.write] = [this.write, this.read];
-  }
-
-  develop(dye, dt, layout) {
-    this.update(this.development, {uDye: dye, uDt: dt, ...sheetUniforms(layout)});
-  }
-
-  flash(layout) {
-    this.update(this.solarization, {uAtlas: this.atlas, ...sheetUniforms(layout)});
-  }
-
-  finish({cell}) {
-    this.update(this.completion, {uFrame: [cell.x, cell.y, cell.width, cell.height]});
-  }
-
-  draw(dye, layout, {time = 0, flash = 0, preset = SAFELIGHT_PRESET} = {}) {
-    const lamp = SAFELIGHTS[preset] || SAFELIGHTS.amber;
+  drawPrint(print, shared, selected) {
+    const texture = this.photos.get(print.id);
+    if (!texture) return;
+    const {x, y, width, height, angle, dev, solar, origin, opacity = 1} = print;
     this.gpu.draw(this.display, null, {
-      uAtlas: this.atlas, uState: this.read.texture, uDye: dye,
-      uTime: time, uFlash: flash, ...sheetUniforms(layout),
-      uPaper: lamp.paper, uInk: lamp.ink, uLight: lamp.light, uTray: lamp.tray
+      ...shared, uPhoto: texture, uSize: [width, height], uCenter: [x, y],
+      uRotation: [Math.cos(angle), Math.sin(angle)], uOrigin: origin || [0.5, 0.5],
+      uDev: dev, uSolar: solar, uShadow: Math.min(width, height) * PRINT.shadowRadius,
+      uOpacity: selected ? opacity : (1 - shared.uLift) * opacity,
+      uLift: selected ? shared.uLift : 0, uLight: selected ? shared.uLight : 0
     });
   }
 
   dispose() {
-    this.read?.dispose();
-    this.write?.dispose();
-    this.gpu.gl.deleteTexture(this.atlas);
+    for (const texture of this.photos.values()) this.gpu.gl.deleteTexture(texture);
+    this.photos.clear();
   }
 }

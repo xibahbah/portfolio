@@ -1,4 +1,5 @@
 import '../gallery-data.js';
+import { VIEW } from './config.js';
 
 const source = globalThis.portfolioGallery;
 const root = new URL('../', import.meta.url);
@@ -12,6 +13,8 @@ const photoSeries = {
     id: 'photo/' + photo.full,
     src: new URL(photo.full, root).href,
     thumb: new URL(photo.thumb, root).href,
+    aspect: photo.width / photo.height,
+    title: photo.title || '',
     alt: photo.alt || ''
   }))
 };
@@ -39,11 +42,13 @@ function readEditorial(project, page, url) {
         id: project.id + '/' + index,
         src,
         thumb: item.thumb ? new URL(item.thumb, url).href : src,
+        aspect: item.width / item.height,
+        title: item.title || '',
         alt: item.alt || ''
       };
     });
   } catch {
-    // The sheet loader redirects to this gallery if the manifest is unavailable.
+    // The tray loader redirects to this gallery if the manifest is unavailable.
   }
   return series;
 }
@@ -99,7 +104,7 @@ export function loadOriginal(item, signal = null) {
   return openImage(item.src, item.alt, 'high', signal);
 }
 
-export async function loadThumbnail(item, longSide) {
+async function loadThumbnail(item, longSide) {
   let source;
   try {
     source = await openImage(item.thumb, item.alt, 'auto');
@@ -112,5 +117,43 @@ export async function loadThumbnail(item, longSide) {
     imageOrientation: 'from-image',
     resizeWidth: width, resizeHeight: height, resizeQuality: 'high'
   });
-  return {bitmap, aspect: source.naturalWidth / source.naturalHeight};
+  // The gallery thumbnails have rounded dimensions. Use the full photograph's
+  // proportions when known, and the decoded source for inline editorial images.
+  const aspect = Number.isFinite(item.aspect) && item.aspect > 0
+    ? item.aspect : source.naturalWidth / source.naturalHeight;
+  return {bitmap, aspect};
+}
+
+// Upload each thumbnail once. Release its decoded bitmap before requesting another.
+export async function loadPrints(renderer) {
+  const catalog = await getCatalog();
+  const frames = catalog.flatMap(series => {
+    if (!series.images.length) throw Object.assign(new Error('Empty gallery'), {page: series.page});
+    return series.images.map(item => ({id: item.id, item, series, aspect: 1}));
+  });
+  let next = 0;
+  async function load() {
+    while (next < frames.length) {
+      const frame = frames[next++];
+      try {
+        const {bitmap, aspect} = await loadThumbnail(frame.item, VIEW.thumbnailSize);
+        try {
+          renderer.setPhoto(frame.id, bitmap);
+          frame.aspect = aspect;
+        } finally {
+          bitmap.close();
+        }
+      } catch (error) {
+        next = frames.length;
+        throw Object.assign(error, {page: frame.series.page});
+      }
+    }
+  }
+  await Promise.all(Array.from({length: VIEW.concurrency}, load));
+  return frames;
+}
+
+export function printTitle({series, item}) {
+  return [series.page === 'editorial.html' ? 'Editorial' : '', series.title, item.title]
+    .filter(Boolean).join(' · ');
 }

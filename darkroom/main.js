@@ -1,286 +1,223 @@
 import { GPU } from './gpu.js';
-import { PrintSession } from './session.js';
 import { Fluid } from './fluid.js';
-import { FLUID, PRINT, SAFELIGHTS, SAFELIGHT_PRESET, SHEET, SORT_BY_TONE, VIEW } from './config.js';
 import { Print } from './print.js';
+import { Tray } from './physics.js';
+import { FLUID, PHYSICS, PRINT, SAFELIGHTS, SAFELIGHT_PRESET, VIEW } from './config.js';
+import { loadPrints, printTitle } from './catalog.js';
 import { bindTray } from './gestures.js';
-import { getCatalog } from './catalog.js';
-import { prepareFrames, layoutSheet, makeAtlas } from './sheet.js';
+import { restoreTray, saveTray } from './session.js';
 import { makeViewer } from './viewer.js';
 
-function position(element, rect) {
-  Object.assign(element.style, {
-    left: rect.x * 100 + '%', top: rect.y * 100 + '%',
-    width: rect.width * 100 + '%', height: rect.height * 100 + '%'
-  });
-}
-
-// Keep the real buttons mounted so keyboard focus survives reflow and thumbnail updates.
-function createLabels(paper, sheet) {
-  const headings = [], buttons = [], numbers = [];
-  for (const frame of sheet.frames) {
-    const group = sheet.groups[headings.length];
-    if (group && group.series === frame.group) {
-      const heading = document.createElement('h2');
-      heading.className = 'series-label';
-      heading.textContent = group.title;
-      if (group.series?.meta) {
-        const meta = document.createElement('span');
-        meta.textContent = group.series.meta;
-        heading.append(meta);
-      }
-      headings.push(heading);
-      paper.append(heading);
-    }
-    const number = document.createElement('span');
-    number.className = 'frame-number';
-    number.textContent = String(frame.number).padStart(2, '0');
-    number.setAttribute('aria-hidden', 'true');
+// The buttons follow the quads, but their keyboard order always follows the galleries.
+function mountPrints(surface, tray, open, focus) {
+  const buttons = new Map();
+  tray.prints.forEach((print, index) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'frame';
-    button.dataset.index = String(buttons.length);
+    button.className = 'print';
+    button.dataset.index = String(index);
     button.setAttribute('aria-haspopup', 'dialog');
-    button.setAttribute('aria-label', [frame.series.title, 'frame ' + number.textContent, frame.item.alt]
+    button.setAttribute('aria-label', [printTitle(print), 'photograph ' + (index + 1), print.item.alt]
       .filter(Boolean).join(' · '));
-    buttons.push(button);
-    numbers.push(number);
-    paper.append(button, number);
-  }
-  return updated => {
-    updated.groups.forEach((group, i) => position(headings[i], group.rect));
-    updated.frames.forEach((frame, i) => {
-      position(buttons[i], frame.cell);
-      position(numbers[i], frame.numberRect);
-      buttons[i].disabled = !frame.ready;
+    button.addEventListener('click', event => {
+      if (event.detail === 0) open(print);
+    });
+    button.addEventListener('focus', () => {
+      if (button.matches(':focus-visible')) focus(print);
+    });
+    buttons.set(print, button);
+    surface.append(button);
+  });
+  return () => {
+    tray.layers.forEach((print, z) => {
+      const {x, y, width, height, angle} = print;
+      const style = buttons.get(print).style;
+      style.width = width + 'px';
+      style.height = height + 'px';
+      style.zIndex = String(z);
+      style.transform = 'translate(' + (x - width / 2) + 'px,' + (y - height / 2) + 'px) rotate(' + angle + 'rad)';
     });
   };
 }
 
 export async function startDarkroom() {
   const canvas = document.querySelector('canvas');
-  const windowPane = document.getElementById('scroll-window');
-  const paper = document.getElementById('sheet');
+  const surface = document.getElementById('surface');
+  const hint = document.getElementById('hint');
+  const caption = document.getElementById('caption');
   const announcement = document.getElementById('announcement');
   const lightSwitch = /** @type {HTMLAnchorElement} */ (document.getElementById('light-switch'));
   const gpu = new GPU(canvas);
   const fluid = new Fluid(gpu, canvas.clientWidth, canvas.clientHeight);
-  const print = new Print(gpu);
-  const session = new PrintSession(gpu, VIEW.orphanMaxAgeMs);
-  const params = new URLSearchParams(location.search);
-  const byTone = params.get('sort') === 'tone' || SORT_BY_TONE;
-  let preset, sheet, entries, updateLabels;
-  let atlas = null, lastUpload = -Infinity;
-  let previous = null, request = 0, time = 0;
-  let pouredAt = -Infinity, flashedAt = -Infinity;
-  let checkpointed = false;
+  const renderer = new Print(gpu);
+  document.documentElement.style.setProperty('--ui', SAFELIGHTS[SAFELIGHT_PRESET].ui);
+
+  let tray, viewer, alignButtons, cancelPress;
+  let pool = {x: canvas.clientWidth / 2, y: canvas.clientHeight / 2};
+  let pointerActive = false, focused = null, shown = null;
+  let time = 0, previous = null, request = 0;
+  let intro = null, flashedAt = -Infinity, ripple = null;
 
   function fallback(page = 'photo.html') {
     location.replace(page + location.search);
   }
 
-  function setLamp(name) {
-    preset = name === 'red' ? 'red' : 'amber';
-    const lamp = SAFELIGHTS[preset];
-    const rgb = levels => 'rgb(' + levels.map(value => Math.round(value * 255)).join(',') + ')';
-    const style = document.documentElement.style;
-    style.setProperty('--ui', lamp.ui);
-    style.setProperty('--ink', rgb(lamp.ink));
-    style.setProperty('--tray', rgb(lamp.tray));
-    for (const key of Object.keys(SAFELIGHTS)) {
-      document.getElementById(key).setAttribute('aria-pressed', String(key === preset));
+  function describe(print) {
+    if (shown === print) return;
+    shown = print;
+    hint.hidden = Boolean(print);
+    caption.hidden = !print;
+    if (print) {
+      document.getElementById('print-title').textContent = printTitle(print);
+      document.getElementById('print-credits').textContent = print.series.credits;
+      lightSwitch.href = print.series.page + location.search;
     }
   }
-  setLamp(params.get('safelight') || SAFELIGHT_PRESET);
-  for (const name of Object.keys(SAFELIGHTS)) {
-    document.getElementById(name).addEventListener('click', () => {
-      setLamp(name);
-      const url = new URL(location.href);
-      url.searchParams.set('safelight', name);
-      history.replaceState(history.state, '', url);
-    });
-  }
 
-  function layout() {
-    return {
-      width: canvas.clientWidth, height: canvas.clientHeight,
-      paper: paper.getBoundingClientRect(), clip: windowPane.getBoundingClientRect()
-    };
-  }
-
-  // An anchor on the first visible row also works when the column count changes.
-  function scrollPosition() {
-    if (!sheet || windowPane.scrollTop === 0) return null;
-    const y = windowPane.scrollTop / sheet.height;
-    const frame = sheet.frames.find(({cell}) => cell.y + cell.height > y);
-    return frame ? {id: frame.id, offset: (y - frame.cell.y) / frame.cell.height} : null;
-  }
-
-  function restoreScroll(anchor) {
-    const frame = sheet.frames.find(frame => frame.id === anchor?.id);
-    windowPane.scrollTop = frame ? (frame.cell.y + anchor.offset * frame.cell.height) * sheet.height : 0;
-  }
-
-  function updateGalleryLink() {
-    if (!sheet) return;
-    const mid = (windowPane.scrollTop + windowPane.clientHeight / 2) / sheet.height;
-    const group = sheet.groups.filter(group => group.rect.y <= mid).pop();
-    lightSwitch.href = (group?.series?.page || 'photo.html') + location.search;
-  }
-
-  const viewer = makeViewer({
-    frames: () => sheet.frames,
-    paperRect: () => paper.getBoundingClientRect(),
-    finish(frame) {
-      print.finish(frame);
-      checkpointed = false;
-      previous = null;
-    },
-    resume: wake, fallback
-  });
-
-  function pour() {
-    fluid.beginPour();
-    pouredAt = time;
+  function move(x, y, dx, dy, dt) {
+    focused = null;
+    pointerActive = true;
+    pool = {x, y};
+    if (!dx && !dy) return;
+    tray.stir(x, y, dx, dy);
+    fluid.splat(x / tray.width, 1 - y / tray.height, dx / tray.width, -dy / tray.height, dt);
   }
 
   function flash() {
-    if (!sheet || viewer.active) return;
-    print.flash(layout());
+    if (viewer.active) return;
+    tray.flash();
     flashedAt = time;
-    checkpointed = false;
+    announcement.textContent = 'Flash';
   }
 
   function reset() {
-    print.reset();
+    intro = null;
+    pointerActive = false;
+    focused = ripple = null;
+    flashedAt = -Infinity;
+    tray.reset();
     fluid.clear();
-    flashedAt = pouredAt = -Infinity;
-    session.remove();
-    checkpointed = false;
-    announcement.textContent = 'Fresh contact sheet';
+    announcement.textContent = 'Fresh prints';
   }
 
   function wake() {
-    if (sheet && !request && !document.hidden && !viewer.active) request = requestAnimationFrame(frame);
+    if (!request && !document.hidden) request = requestAnimationFrame(frame);
+  }
+
+  function float(elapsed) {
+    if (intro !== null) {
+      intro = Math.min(PHYSICS.introDuration, intro + elapsed);
+      const point = tray.intro(intro);
+      fluid.openingPour(intro / PHYSICS.introDuration, point.x / tray.width, 1 - point.y / tray.height);
+      if (!pointerActive && !focused) pool = point;
+      if (intro === PHYSICS.introDuration) intro = null;
+    }
+    if (focused) pool = {x: focused.x, y: focused.y};
+    tray.step(elapsed, pointerActive || focused ? pool : null);
+    fluid.step(Math.min(elapsed, FLUID.maxTimeStep));
+    alignButtons();
+    describe(focused || (pointerActive ? tray.hit(pool.x, pool.y) : null));
   }
 
   function frame(now) {
     request = 0;
-    if (viewer.active || document.hidden) return;
+    if (document.hidden) return;
     const elapsed = previous === null ? 0 : (now - previous) / 1000;
     previous = now;
     time += elapsed;
-    const geometry = layout();
-    if (pouredAt !== -Infinity) {
-      fluid.openingPour(time - pouredAt, geometry);
-      if (time - pouredAt >= FLUID.pourDuration) pouredAt = -Infinity;
+    if (tray && !viewer.active) float(elapsed);
+    const scene = {
+      width: canvas.clientWidth, height: canvas.clientHeight, time, pool,
+      flash: Math.exp(-PRINT.flashDecay * (time - flashedAt)),
+      ripple: ripple && {...ripple, age: time - ripple.start},
+      lift: 0, light: 0, selectedId: null
+    };
+    const layers = viewer?.active ? viewer.draw(elapsed, scene) : tray?.layers || [];
+    renderer.draw(fluid.dye.read.texture, layers, scene);
+    if (viewer?.settled) previous = null;
+    else wake();
+  }
+
+  function checkpoint() {
+    if (tray) saveTray(tray, pool, intro === null);
+  }
+
+  function resize() {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    const dpr = Math.min(devicePixelRatio, VIEW.maxDpr);
+    canvas.width = Math.max(1, Math.round(width * dpr));
+    canvas.height = Math.max(1, Math.round(height * dpr));
+    fluid.resize(width, height);
+    if (tray && (tray.width !== width || tray.height !== height)) {
+      cancelPress();
+      pool = {x: pool.x * width / tray.width, y: pool.y * height / tray.height};
+      tray.resize(width, height);
+      viewer.fit();
+      alignButtons();
     }
-    const dt = Math.min(elapsed, FLUID.maxTimeStep);
-    fluid.step(dt);
-    print.develop(fluid.dye.read.texture, dt, geometry);
-    checkpointed = false;
-    print.draw(fluid.dye.read.texture, geometry, {
-      time, preset, flash: Math.exp(-PRINT.flashDecay * (time - flashedAt))
-    });
     wake();
   }
 
-  const cancelPress = bindTray(windowPane, canvas, document.getElementById('hold-progress'), {
-    pour: (x, y, dx, dy, dt) => { if (sheet) fluid.splat(x, y, dx, dy, dt); },
-    flash, tap: viewer.open
-  });
-  // Buttons generate a click without pointer input for keyboard and assistive activation.
-  paper.addEventListener('click', event => {
-    if (event.detail === 0 && event.target instanceof HTMLButtonElement) {
-      viewer.open(Number(event.target.dataset.index));
-    }
-  });
-  windowPane.addEventListener('scroll', updateGalleryLink);
-  window.addEventListener('keydown', event => {
-    if (!sheet || viewer.active || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-    switch (event.key.toLowerCase()) {
-      case 'p': pour(); break;
-      case 'f': flash(); break;
-      case 'r': reset(); break;
-      default: return;
-    }
-    event.preventDefault();
-  });
-
-  function checkpoint() {
-    if (sheet && !checkpointed) {
-      checkpointed = true;
-      return session.save(print.read, sheet.frames, scrollPosition());
-    }
-    return session.flush();
-  }
-  document.querySelector('.masthead nav').addEventListener('click', async event => {
-    if (!(event instanceof MouseEvent) || event.button !== 0 || event.metaKey || event.ctrlKey ||
-        event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
-    const link = event.target.closest('a');
-    if (!link || !sheet) return;
-    event.preventDefault();
-    await checkpoint();
-    location.assign(link.href);
-  });
   window.addEventListener('pagehide', checkpoint);
-  canvas.addEventListener('webglcontextlost', event => {
-    event.preventDefault();
-    cancelAnimationFrame(request);
-    location.replace(lightSwitch.href);
-  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      cancelPress();
+      cancelPress?.();
       checkpoint();
       cancelAnimationFrame(request);
       request = 0;
       previous = null;
     } else wake();
   });
-
-  const [catalog, snapshot] = await Promise.all([getCatalog(), session.load()]);
-
-  function arrange(upload) {
-    const first = !sheet;
-    const next = layoutSheet(entries, canvas.clientWidth);
-    const anchor = first ? snapshot?.position : scrollPosition();
-    if (upload || next.columns !== sheet?.columns) {
-      atlas = makeAtlas(next, gpu.maxTextureSize, atlas);
-      print.setAtlas(atlas, next.frames, first ? snapshot?.target : null, first ? snapshot?.frames : null);
-      lastUpload = performance.now();
-    }
-    sheet = next;
-    paper.style.width = next.width + 'px';
-    paper.style.height = next.height + 'px';
-    if (first) {
-      updateLabels = createLabels(paper, next);
-      if (!snapshot) pour();
-    }
-    updateLabels(next);
-    restoreScroll(anchor);
-    updateGalleryLink();
-    wake();
-  }
-
-  function resize() {
-    const dpr = Math.min(devicePixelRatio, VIEW.maxDpr);
-    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
-    canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
-    fluid.resize(canvas.clientWidth, canvas.clientHeight);
-    if (sheet) arrange(false);
-    viewer.resize();
-  }
-
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    cancelAnimationFrame(request);
+    location.replace(lightSwitch.href);
+  });
   window.addEventListener('resize', () => {
     try { resize(); } catch { location.replace(lightSwitch.href); }
   });
   resize();
-  entries = await prepareFrames(catalog, byTone, batch => {
-    if (performance.now() - lastUpload < SHEET.uploadIntervalMs) return;
-    entries = batch;
-    arrange(true);
+
+  const frames = await loadPrints(renderer);
+  tray = new Tray(frames, canvas.clientWidth, canvas.clientHeight);
+  const saved = restoreTray(tray);
+  if (saved?.introDone) pool = saved.pool;
+  else intro = 0;
+  previous = null;
+  viewer = makeViewer(tray, {
+    wake, fallback,
+    landed(print) {
+      ripple = {x: print.x, y: print.y, start: time};
+      alignButtons();
+    }
   });
-  arrange(true);
-  announcement.textContent = 'Contact sheet · ' + entries.length + ' photographs';
+  alignButtons = mountPrints(surface, tray, viewer.open, print => {
+    if (viewer.active) return;
+    focused = print;
+    pointerActive = false;
+    tray.raise(print);
+  });
+  surface.addEventListener('focusout', () => { focused = null; });
+  cancelPress = bindTray(surface, tray, {
+    move, open: viewer.open, flash,
+    leave() { pointerActive = false; }
+  });
+  window.addEventListener('keydown', event => {
+    if (viewer.active || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    switch (event.key.toLowerCase()) {
+      case 'f': flash(); break;
+      case 'p':
+        fluid.clear();
+        previous = null;
+        intro = 0;
+        focused = null;
+        pointerActive = false;
+        break;
+      case 'r': reset(); break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+  alignButtons();
+  announcement.textContent = frames.length + ' prints in the developing tray';
 }

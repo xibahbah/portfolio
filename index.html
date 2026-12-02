@@ -7,7 +7,7 @@
   <link rel="icon" href="logo.png" type="image/png">
   <link rel="apple-touch-icon" href="logo.png">
   <noscript><meta http-equiv="refresh" content="0; url=photo.html"></noscript>
-  <link rel="stylesheet" href="darkroom/darkroom.css?contact">
+  <link rel="stylesheet" href="darkroom/darkroom.css?tray">
 </head>
 <body>
   <canvas id="tray" aria-hidden="true"></canvas>
@@ -22,48 +22,43 @@
       <a href="photo.html" id="light-switch">Light</a>
     </nav>
   </header>
-  <main id="scroll-window" tabindex="0" aria-label="Contact sheet" aria-describedby="key-help" aria-keyshortcuts="P F R">
-    <div id="sheet"></div>
-  </main>
+  <main id="surface" aria-label="Developing tray" aria-describedby="key-help" aria-keyshortcuts="F P R"></main>
   <footer class="work-info">
-    <div class="instructions">
-      <span id="hold-progress" aria-hidden="true"></span>
-      <p id="hint">Move to pour · Hold to flash · Click a frame to open</p>
-      <p id="touch-hint">Drag = pour · Hold = flash · Tap = open</p>
-      <p id="key-help">P pours · F flashes · R resets · Tab selects · Enter opens</p>
-    </div>
-    <div id="lamps" role="group" aria-label="Safelight">
-      <button id="amber" type="button" aria-pressed="true">Amber</button>
-      <button id="red" type="button" aria-pressed="false">Red</button>
+    <span id="hold-progress" aria-hidden="true"></span>
+    <p id="hint">Move to develop · Drag prints · Hold water to flash · Click to open</p>
+    <div id="caption" hidden>
+      <h2 id="print-title"></h2>
+      <p id="print-credits"></p>
     </div>
   </footer>
+  <p class="sr-only" id="key-help">Tab lights a print. Enter opens it. F flashes, P pours and R resets.</p>
   <dialog id="viewer" aria-labelledby="view-title" aria-describedby="view-help">
-    <div id="light-ground"></div>
-    <div id="light-paper"></div>
     <button type="button" id="close-view" autofocus>Close</button>
     <div id="view-caption" aria-live="polite">
       <span id="view-title"></span>
       <span id="credits"></span>
     </div>
-    <p class="sr-only" id="view-help">Left and Right move between photographs. Click or press Escape to return to the sheet.</p>
+    <p class="sr-only" id="view-help">Left and Right move between photographs. Click or press Escape to return to the tray.</p>
   </dialog>
   <p class="sr-only" id="announcement" role="status" aria-live="polite"></p>
   <noscript><a href="photo.html">View the portfolio in LIGHT</a></noscript>
   <script type="importmap">
   {
     "imports": {
-      "./darkroom/main.js": "./darkroom/main.js?contact",
-      "./darkroom/catalog.js": "./darkroom/catalog.js?contact",
-      "./darkroom/config.js": "./darkroom/config.js?contact",
-      "./darkroom/fluid.js": "./darkroom/fluid.js?contact",
-      "./darkroom/gestures.js": "./darkroom/gestures.js?contact",
-      "./darkroom/print.js": "./darkroom/print.js?contact",
-      "./darkroom/session.js": "./darkroom/session.js?contact",
-      "./darkroom/sheet.js": "./darkroom/sheet.js?contact",
-      "./darkroom/viewer.js": "./darkroom/viewer.js?contact"
+      "./gallery-data.js": "./gallery-data.js?tray",
+      "./darkroom/gpu.js": "./darkroom/gpu.js?tray",
+      "./darkroom/main.js": "./darkroom/main.js?tray",
+      "./darkroom/catalog.js": "./darkroom/catalog.js?tray",
+      "./darkroom/config.js": "./darkroom/config.js?tray",
+      "./darkroom/fluid.js": "./darkroom/fluid.js?tray",
+      "./darkroom/gestures.js": "./darkroom/gestures.js?tray",
+      "./darkroom/print.js": "./darkroom/print.js?tray",
+      "./darkroom/session.js": "./darkroom/session.js?tray",
+      "./darkroom/physics.js": "./darkroom/physics.js?tray",
+      "./darkroom/viewer.js": "./darkroom/viewer.js?tray"
     }
   }
   </script>
-  <script type="module" src="darkroom/entry.js?contact"></script>
+  <script type="module" src="darkroom/entry.js?tray"></script>
 </body>
 </html>

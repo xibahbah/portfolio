@@ -127,14 +127,14 @@ export class Fluid {
       throw error;
     }
     this.cell = [1 / w, 1 / h];
-    this.poured = 0;
+    this.lastPour = null;
   }
 
   clear() {
+    this.lastPour = null;
     for (const target of [this.velocity.read, this.velocity.write, this.pressure.read,
                           this.pressure.write, this.dye.read, this.dye.write,
                           this.spin, this.divergence]) this.gpu.clear(target);
-    this.poured = 0;
   }
 
   addSplat(center, impulse, amount, radius) {
@@ -157,30 +157,20 @@ export class Fluid {
     this.addSplat([x, y], delta.map(v => v * FLUID.splatForce), amount, FLUID.splatRadius);
   }
 
-  beginPour() { this.poured = 0; }
-
-  openingPour(elapsed, layout) {
-    const { width, height, paper, clip } = layout;
-    const top = Math.max(paper.y, clip.y);
-    const bottom = Math.min(paper.y + paper.height, clip.y + clip.height);
-    const count = FLUID.pourCount;
-    // Cross the visible frames twice, with a third sweep on tall sheets.
-    const passes = bottom - top > paper.width ? 3 : 2;
-    const point = i => {
-      const t = i / (count - 1);
-      const x = 0.5 - (0.5 - FLUID.pourInset) * Math.cos(t * passes * Math.PI);
-      const y = FLUID.pourTop + (FLUID.pourBottom - FLUID.pourTop) * t;
-      return [(paper.x + x * paper.width) / width, 1 - (top + y * (bottom - top)) / height];
-    };
-    const due = Math.min(count, 1 + Math.floor(elapsed * (count - 1) / FLUID.pourDuration));
-    while (this.poured < due) {
-      const current = point(this.poured);
-      const previous = point(Math.max(0, this.poured - 1));
-      const impulse = current.map((v, i) => (v - previous[i]) * this.aspect[i] *
-                                            FLUID.splatForce * FLUID.pourForceScale);
-      this.addSplat(current, impulse, 1, FLUID.pourRadius);
-      this.poured++;
+  // Interpolate the wave samples so a delayed frame cannot leave gaps.
+  openingPour(progress, x, y) {
+    const step = Math.floor(progress * (FLUID.pourCount - 1));
+    if (!this.lastPour || progress === 0) this.lastPour = { step: -1, x, y };
+    const last = this.lastPour;
+    const samples = step - last.step;
+    if (samples <= 0) return;
+    const dx = (x - last.x) / samples, dy = (y - last.y) / samples;
+    const strength = FLUID.splatForce * FLUID.pourForceScale;
+    const impulse = [dx * this.aspect[0] * strength, dy * this.aspect[1] * strength];
+    for (let i = 1; i <= samples; i++) {
+      this.addSplat([last.x + dx * i, last.y + dy * i], impulse, 1, FLUID.pourRadius);
     }
+    this.lastPour = { step, x, y };
   }
 
   step(dt) {

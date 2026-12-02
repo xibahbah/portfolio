@@ -45,7 +45,7 @@ export class GPU {
     gl.disable(gl.DEPTH_TEST);
   }
 
-  program(body) {
+  program(body, customVertex = null) {
     const gl = this.gl;
     const fragment = compile(gl, gl.FRAGMENT_SHADER, fragmentHeader + body);
     const handle = gl.createProgram();
@@ -53,7 +53,13 @@ export class GPU {
       gl.deleteShader(fragment);
       throw new Error('Could not allocate a darkroom pass.');
     }
-    gl.attachShader(handle, this.vertex);
+    if (customVertex) {
+      const vertex = compile(gl, gl.VERTEX_SHADER, customVertex);
+      gl.attachShader(handle, vertex);
+      gl.deleteShader(vertex);
+    } else {
+      gl.attachShader(handle, this.vertex);
+    }
     gl.attachShader(handle, fragment);
     gl.linkProgram(handle);
     gl.deleteShader(fragment);
