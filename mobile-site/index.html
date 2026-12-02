@@ -255,32 +255,12 @@
 (function(){const qs=window.location.search;if(!qs)return;document.querySelectorAll('a[href$=".html"]').forEach(a=>{const h=a.getAttribute('href');if(h&&!h.includes('?'))a.setAttribute('href',h+qs);});})();
 </script>
 
+<script src="../gallery-data.js"></script>
 <script>
-const PHOTOS = [
-  { thumb: "../thumbs/1.png",  full: "../website/1.png"  },
-  { thumb: "../thumbs/2.png",  full: "../website/2.png"  },
-  { thumb: "../thumbs/3.png",  full: "../website/3.png"  },
-  { thumb: "../thumbs/4.png",  full: "../website/4.png"  },
-  { thumb: "../thumbs/5.png",  full: "../website/5.png"  },
-  { thumb: "../thumbs/6.png",  full: "../website/6.png"  },
-  { thumb: "../thumbs/moses.png", full: "../thumbs/moses.png" },
-  { thumb: "../thumbs/7.png",  full: "../website/7.jpg"  },
-  { thumb: "../thumbs/8.png",  full: "../website/8.png"  },
-  { thumb: "../thumbs/9.png",  full: "../website/9.png"  },
-  { thumb: "../thumbs/10.png", full: "../website/10.png" },
-  { thumb: "../thumbs/11.png", full: "../website/11.png" },
-  { thumb: "../thumbs/12.png", full: "../website/12.png" },
-  { thumb: "../thumbs/13.png", full: "../website/13.png" },
-  { thumb: "../thumbs/14.png", full: "../website/14.png" },
-  { thumb: "../thumbs/15.png", full: "../website/15.png" },
-  { thumb: "../thumbs/16.png", full: "../website/16.png" },
-  { thumb: "../thumbs/17.png", full: "../website/17.png" },
-  { thumb: "../thumbs/18.png", full: "../website/18.jpg" },
-  { thumb: "../thumbs/19.png", full: "../website/19.png" },
-  { thumb: "../thumbs/20.png", full: "../website/20.png" },
-  { thumb: "../thumbs/21.png", full: "../website/21.png" },
-  { thumb: "../thumbs/really.png", full: "../website/really.png" }
-];
+const PHOTOS = portfolioGallery.photos.map(photo => ({
+  thumb: new URL(photo.thumb, new URL('../', location.href)).href,
+  full: new URL(photo.full, new URL('../', location.href)).href
+}));
 
 const grid = document.getElementById('grid');
 const cols = [0,1].map(() => {

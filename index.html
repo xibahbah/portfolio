@@ -21,13 +21,21 @@
       <a href="light.html" id="light-switch">Light</a>
     </nav>
   </header>
+  <nav id="zones" aria-label="Series by luminance"></nav>
   <footer class="work-info">
     <div class="caption">
       <span id="hold-progress" aria-hidden="true"></span>
       <h2 id="series-name">Photo</h2>
       <p id="credits"></p>
+      <p id="hint">move = pour · hold = flash · click = light</p>
+    </div>
+    <div class="frames" aria-label="Photographs">
+      <button id="prev" type="button" aria-label="Previous photograph">Prev</button>
+      <span id="counter"></span>
+      <button id="next" type="button" aria-label="Next photograph">Next</button>
     </div>
   </footer>
+  <p class="sr-only" id="announcement" role="status" aria-live="polite" aria-atomic="true"></p>
   <noscript><a href="light.html">View the portfolio in LIGHT</a></noscript>
   <script type="module" src="darkroom/main.js"></script>
 </body>

@@ -24,6 +24,10 @@ export const FLUID = Object.freeze({
 
 export const VIEW = {
   lightSeconds: 0.9,
+  slideSeconds: 0.5,
+  cachedImages: 12,
+  sampleSize: 32,
+  zones: ['0', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'],
   maxDpr: 2,
   maxPhotoSide: 2048,
   mobileWidth: 700
