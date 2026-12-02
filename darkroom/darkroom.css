@@ -1,0 +1,5 @@
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: #120200; color: rgb(255, 70, 50); font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+#tray { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+noscript a { position: fixed; inset: 1rem auto auto 1rem; color: inherit; }
