@@ -42,5 +42,17 @@ export const PRINT = {
   lightPosition: [0.85, 0.15],
   falloff: 6,
   paperGamma: 1.1,
-  trayLuminance: 0.05
+  trayLuminance: 0.05,
+  wetLow: 0.02,
+  wetHigh: 0.3,
+  normalStrength: 7,
+  refraction: 0.006,
+  specularPower: 90,
+  specularStrength: 0.7,
+  lightHeight: 0.7,
+  wetBrightness: 0.9,
+  edgeEnd: 0.09,
+  stainStrength: 0.08,
+  grainAmplitude: 0.035,
+  grainRate: 24
 };

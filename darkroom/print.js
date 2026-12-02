@@ -63,7 +63,8 @@ const developShader = `
 `;
 
 const displayShader = `
-  uniform sampler2D uPhoto, uState;
+  uniform sampler2D uPhoto, uState, uDye;
+  uniform float uTime;
   uniform vec4 uPaperRect, uPhotoRect;
   ${tones}
   bool inside(vec2 p) {
@@ -72,9 +73,15 @@ const displayShader = `
   void main() {
     vec2 paper = (uv - uPaperRect.xy) / uPaperRect.zw;
     vec2 p = (uv - uPhotoRect.xy) / uPhotoRect.zw;
+    float dye = texture(uDye, uv).r;
+    vec2 texel = 1.0 / vec2(textureSize(uDye, 0));
+    float dx = texture(uDye, uv + vec2(texel.x, 0)).r - texture(uDye, uv - vec2(texel.x, 0)).r;
+    float dy = texture(uDye, uv + vec2(0, texel.y)).r - texture(uDye, uv - vec2(0, texel.y)).r;
+    vec3 n = normalize(vec3(-vec2(dx, dy) * float(${PRINT.normalStrength}), 1));
+    float wet = smoothstep(${PRINT.wetLow}, ${PRINT.wetHigh}, dye);
     float paperLum = 1.0;
     if (inside(p)) {
-      vec3 rgb = samplePhoto(uPhoto, p);
+      vec3 rgb = samplePhoto(uPhoto, p + n.xy * ${PRINT.refraction} * wet);
       vec2 state = texture(uState, p).rg;
       float tone = dot(rgb, vec3(${PRINT.luminance}));
       paperLum = mix(1.0, tone, exposure(tone, state.r, p));
@@ -82,7 +89,13 @@ const displayShader = `
     vec2 delta = uv - vec2(${PRINT.lightPosition});
     float falloff = 1.0 / (1.0 + float(${PRINT.falloff}) * dot(delta, delta));
     float lum = inside(paper) ? pow(paperLum * falloff, ${PRINT.paperGamma}) : ${PRINT.trayLuminance} * falloff;
-    color = vec4(vec3(${PRINT.safelight}) * lum, 1);
+    vec3 lightDir = normalize(vec3(-delta, ${PRINT.lightHeight}));
+    vec3 halfVector = normalize(lightDir + vec3(0, 0, 1));
+    float specular = pow(max(dot(n, halfVector), 0.0), float(${PRINT.specularPower})) * ${PRINT.specularStrength} * wet;
+    float stain = smoothstep(0.0, ${PRINT.wetLow}, dye) * (1.0 - smoothstep(${PRINT.wetLow}, ${PRINT.edgeEnd}, dye));
+    lum *= mix(1.0, ${PRINT.wetBrightness}, wet) * (1.0 - stain * ${PRINT.stainStrength});
+    float grain = (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
+    color = vec4(vec3(${PRINT.safelight}) * max(0.0, lum + specular + grain), 1);
   }
 `;
 
@@ -147,7 +160,7 @@ export class Print {
 
   draw(dye, layout, options = {}) {
     this.gpu.draw(this.display, null, {
-      uPhoto: this.photo, uState: this.read.texture,
+      uPhoto: this.photo, uState: this.read.texture, uDye: dye, uTime: options.time ?? 0,
       uPaperRect: uvRect(layout.paper, layout), uPhotoRect: uvRect(layout.photo, layout)
     });
   }
