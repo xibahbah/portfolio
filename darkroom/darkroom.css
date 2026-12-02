@@ -32,3 +32,7 @@ a, button { font: inherit; color: inherit; }
   background: currentColor; transform-origin: left; transform: scaleX(0);
 }
 #hold-progress.filling { transition: transform var(--hold-time) linear; transform: scaleX(1); }
+#original { position: fixed; display: block; pointer-events: none; user-select: none; }
+#original[hidden] { display: none; }
+body.lights-on { color: #241e1c; }
+#tray:focus-visible { outline-offset: -4px; }

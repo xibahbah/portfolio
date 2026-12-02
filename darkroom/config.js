@@ -23,6 +23,7 @@ export const FLUID = Object.freeze({
 });
 
 export const VIEW = {
+  lightSeconds: 0.9,
   maxDpr: 2,
   maxPhotoSide: 2048,
   mobileWidth: 700
@@ -67,5 +68,6 @@ export const PRINT = {
   mackieStrength: 0.5,
   solarIncrement: 0.8,
   flashDevelopment: 0.15,
-  flashDecay: 6
+  flashDecay: 6,
+  litBackground: [242 / 255, 241 / 255, 238 / 255]
 };

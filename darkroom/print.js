@@ -84,7 +84,7 @@ const flashShader = `
 
 const displayShader = `
   uniform sampler2D uPhoto, uState, uDye;
-  uniform float uTime, uFlash;
+  uniform float uTime, uFlash, uLight;
   uniform vec4 uPaperRect, uPhotoRect;
   ${tones}
   bool inside(vec2 p) {
@@ -99,8 +99,10 @@ const displayShader = `
     float dy = texture(uDye, uv + vec2(0, texel.y)).r - texture(uDye, uv - vec2(0, texel.y)).r;
     vec3 n = normalize(vec3(-vec2(dx, dy) * float(${PRINT.normalStrength}), 1));
     float wet = smoothstep(${PRINT.wetLow}, ${PRINT.wetHigh}, dye);
+    vec3 lit = inside(paper) ? vec3(1) : vec3(${PRINT.litBackground});
     float paperLum = 1.0;
     if (inside(p)) {
+      lit = samplePhoto(uPhoto, p);
       vec3 rgb = samplePhoto(uPhoto, p + n.xy * ${PRINT.refraction} * wet);
       vec2 state = texture(uState, p).rg;
       float tone = printTone(rgb, state.g);
@@ -116,7 +118,7 @@ const displayShader = `
     lum *= mix(1.0, ${PRINT.wetBrightness}, wet) * (1.0 - stain * ${PRINT.stainStrength});
     float grain = (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
     vec3 dark = vec3(${PRINT.safelight}) * max(0.0, lum + specular + grain);
-    color = vec4(mix(dark, vec3(1), uFlash), 1);
+    color = vec4(mix(mix(dark, vec3(1), uFlash), lit, uLight), 1);
   }
 `;
 
@@ -187,7 +189,8 @@ export class Print {
 
   draw(dye, layout, options = {}) {
     this.gpu.draw(this.display, null, {
-      uPhoto: this.photo, uState: this.read.texture, uDye: dye, uTime: options.time ?? 0, uFlash: options.flash ?? 0,
+      uPhoto: this.photo, uState: this.read.texture, uDye: dye, uTime: options.time ?? 0,
+      uFlash: options.flash ?? 0, uLight: options.light ?? 0,
       uPaperRect: uvRect(layout.paper, layout), uPhotoRect: uvRect(layout.photo, layout)
     });
   }
