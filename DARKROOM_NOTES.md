@@ -8,7 +8,7 @@ Photo is one ordered collection of 23 pictures. Its lightbox uses the full URL f
 
 ## Implementation decisions
 
-- The new index is the darkroom. light.html preserves the former desktop home and its mobile redirect. The galleries keep their original URLs. The LIGHT switch goes to the original home, and a texture failure goes directly to the affected gallery.
+- The new index is the darkroom. light.html preserves the former desktop home and its mobile redirect. The galleries keep their original URLs. The LIGHT switch and a texture failure both open the gallery for the current series. The desktop gallery wordmark opens the former home.
 - Preserve the existing Photo collection as a single series. The browser measures each series from its images, assigns the darkest to Zone 0 and the lightest to Zone X and disables unused zones. Horizontal image navigation follows the gallery order. The keyboard also offers a pour gesture and the same light and flash actions as touch.
-- Store development and solarization in sheet coordinates so the marks follow the paper through a resize. The active page keeps up to twelve images in GPU memory, including the current image. An evicted print starts fresh. The mode preference uses local storage.
+- Store development and solarization in sheet coordinates so the marks follow the paper through a resize. The active page keeps up to twelve images in GPU memory, including the current image. An evicted print starts fresh. Same-tab gallery trips checkpoint the two half-float print channels in IndexedDB, keyed to a sessionStorage token. The current series and frame return with the print. Private browsing can fall back to the in-memory cache. The mode preference uses local storage.
 - The paper fits inside the viewport on narrow screens while keeping its aspect and border. Image pixels in full light come from the original gallery source. No runtime package, generated photograph or change to hosting is needed.

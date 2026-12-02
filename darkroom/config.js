@@ -30,7 +30,7 @@ export const VIEW = {
   zones: ['0', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'],
   maxDpr: 2,
   maxPhotoSide: 2048,
-  mobileWidth: 700
+  orphanMaxAgeMs: 24 * 60 * 60 * 1000
 };
 export const INPUT = {
   holdMs: 500,

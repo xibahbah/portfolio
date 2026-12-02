@@ -164,6 +164,8 @@ export class Fluid {
 
   // A broader opening pour wets a visible patch of the paper. It runs on the
   // same velocity, concentration and development fields as direct manipulation.
+  beginPour() { this.poured = 0; }
+
   openingPour(elapsed) {
     const count = FLUID.pourCount;
     const point = i => {

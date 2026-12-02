@@ -6,10 +6,11 @@
   <title>Keith Gong — Darkroom</title>
   <link rel="icon" href="logo.png" type="image/png">
   <link rel="apple-touch-icon" href="logo.png">
+  <noscript><meta http-equiv="refresh" content="0; url=photo.html"></noscript>
   <link rel="stylesheet" href="darkroom/darkroom.css">
 </head>
 <body>
-  <canvas id="tray" tabindex="0" role="button" aria-label="Darkroom developing tray"></canvas>
+  <canvas id="tray" tabindex="0" role="button" aria-label="Developing tray. Toggle full light" aria-pressed="false" aria-describedby="key-help" aria-keyshortcuts="P F R Enter Space ArrowLeft ArrowRight ArrowUp ArrowDown Escape"></canvas>
   <header class="masthead">
     <div class="identity">
       <h1>Keith Gong</h1>
@@ -18,7 +19,7 @@
     <nav aria-label="Portfolio">
       <a href="cv.html">Profile</a>
       <a href="contact.html">Contact</a>
-      <a href="light.html" id="light-switch">Light</a>
+      <a href="photo.html" id="light-switch">Light</a>
     </nav>
   </header>
   <nav id="zones" aria-label="Series by luminance"></nav>
@@ -35,8 +36,9 @@
       <button id="next" type="button" aria-label="Next photograph">Next</button>
     </div>
   </footer>
+  <p id="key-help">P pours · F flashes · R resets · Enter or Space toggles light · ← → photos · ↑ ↓ series · Esc returns</p>
   <p class="sr-only" id="announcement" role="status" aria-live="polite" aria-atomic="true"></p>
-  <noscript><a href="light.html">View the portfolio in LIGHT</a></noscript>
-  <script type="module" src="darkroom/main.js"></script>
+  <noscript><a href="photo.html">View the portfolio in LIGHT</a></noscript>
+  <script type="module" src="darkroom/entry.js"></script>
 </body>
 </html>

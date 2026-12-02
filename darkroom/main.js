@@ -1,4 +1,5 @@
 import { GPU } from './gpu.js';
+import { PrintSession } from './session.js';
 import { Fluid } from './fluid.js';
 import { FLUID, PRINT, VIEW } from './config.js';
 import { Print, paperLayout } from './print.js';
@@ -12,13 +13,17 @@ export async function startDarkroom() {
   const fluid = new Fluid(gpu, canvas.clientWidth, canvas.clientHeight);
   const print = new Print(gpu);
   const cache = new Map();
+  const session = new PrintSession(gpu, VIEW.cachedImages, VIEW.orphanMaxAgeMs);
   const strip = makeStrip(document.querySelector('#zones'), series => show(series, 0, true));
+  const lightSwitch = /** @type {HTMLAnchorElement} */ (document.querySelector('#light-switch'));
   const caption = document.querySelector('#series-name');
   const credits = document.querySelector('#credits');
   const counter = document.querySelector('#counter');
   const announcement = document.querySelector('#announcement');
   let wanted = getPhotoSeries(), wantedIndex = 0, generation = 0;
   let current = null;
+  let checkpointed = false;
+  const selectionKey = 'keith-darkroom-selection';
   let original = null;
   let light = 0, lit = false;
   let time = 0, pouredAt = -Infinity, flashedAt = -Infinity, insertedAt = -Infinity;
@@ -31,6 +36,7 @@ export async function startDarkroom() {
   function toggleLight() {
     if (!current) return;
     lit = !lit;
+    canvas.setAttribute('aria-pressed', String(lit));
     original.hidden = true;
     document.body.classList.toggle('lights-on', lit);
     wake();
@@ -39,6 +45,7 @@ export async function startDarkroom() {
   function flash() {
     if (!current || lit || light) return;
     print.flash();
+    checkpointed = false;
     flashedAt = time;
     wake();
   }
@@ -46,6 +53,8 @@ export async function startDarkroom() {
   function reset() {
     if (!current) return;
     print.setSheet();
+    checkpointed = false;
+    session.remove(current.item.id);
     fluid.clear();
     flashedAt = pouredAt = -Infinity;
     announcement.textContent = 'Fresh sheet · ' + current.series.title;
@@ -59,23 +68,35 @@ export async function startDarkroom() {
     const item = series.images[index];
     try {
       const {bitmap, original: nextImage} = await loadPhoto(item, VIEW.maxPhotoSide);
+      let stored = null;
       try {
         if (token !== generation) return;
+        if (!cache.has(item.id) && current?.item.id !== item.id) stored = await session.load(item.id);
+        if (token !== generation) {
+          print.dropSheet(stored);
+          return;
+        }
         print.setPhoto(bitmap);
       } finally {
         bitmap.close();
       }
-      if (current) cache.set(current.item.id, print.takeSheet());
-      const saved = cache.get(item.id);
+      if (current) {
+        checkpoint();
+        cache.set(current.item.id, print.takeSheet());
+      }
+      const saved = cache.get(item.id) || stored;
       cache.delete(item.id);
       while (cache.size >= VIEW.cachedImages) {
         const oldest = cache.keys().next().value;
         print.dropSheet(cache.get(oldest));
         cache.delete(oldest);
+        session.remove(oldest);
       }
       print.setSheet(saved);
       const first = current === null;
       current = { series, index, item };
+      checkpointed = false;
+      try { sessionStorage.setItem(selectionKey, JSON.stringify([series.id, index])); } catch { /* Optional. */ }
       fluid.clear();
       flashedAt = -Infinity;
       insertedAt = first ? -Infinity : time;
@@ -83,6 +104,7 @@ export async function startDarkroom() {
       if (fromStrip) {
         light = 0;
         lit = false;
+        canvas.setAttribute('aria-pressed', 'false');
         document.body.classList.remove('lights-on');
       }
       original?.remove();
@@ -93,6 +115,7 @@ export async function startDarkroom() {
       canvas.after(original);
       caption.textContent = series.title;
       credits.textContent = series.credits;
+      lightSwitch.href = series.page + location.search;
       counter.textContent = String(index + 1).padStart(2, '0') + ' / ' + String(series.images.length).padStart(2, '0');
       announcement.textContent = series.title + ' · photograph ' + (index + 1) + ' of ' + series.images.length;
       strip.highlight(series.id);
@@ -136,6 +159,7 @@ export async function startDarkroom() {
       }
       fluid.step(dt);
       print.develop(fluid.dye.read.texture, dt, layout);
+      checkpointed = false;
     }
     print.draw(fluid.dye.read.texture, layout, {
       time, light, flash: Math.exp(-PRINT.flashDecay * (time - flashedAt))
@@ -152,7 +176,7 @@ export async function startDarkroom() {
     wake();
   }
 
-  bindTray(canvas, document.querySelector('#hold-progress'), {
+  const cancelPress = bindTray(canvas, document.querySelector('#hold-progress'), {
     pour: (x, y, dx, dy, dt) => {
       if (current && !lit && !light) fluid.splat(x, y, dx, dy, dt);
     },
@@ -168,6 +192,12 @@ export async function startDarkroom() {
       case 'arrowup': strip.move(-1); break;
       case 'arrowdown': strip.move(1); break;
       case 'escape': if (lit) toggleLight(); break;
+      case 'p':
+        if (!event.repeat && current && !lit && !light) {
+          fluid.beginPour();
+          pouredAt = time;
+        }
+        break;
       case 'f': if (!event.repeat) flash(); break;
       case 'r': if (!event.repeat) reset(); break;
       case 'enter':
@@ -179,11 +209,51 @@ export async function startDarkroom() {
     }
     event.preventDefault();
   });
+  function checkpoint() {
+    if (current && !checkpointed) {
+      checkpointed = true;
+      return session.save(current.item.id, print.read);
+    }
+    return session.flush();
+  }
+
+  // Finish writing the active print before following an ordinary same-tab link.
+  document.querySelector('.masthead nav').addEventListener('click', async event => {
+    if (!(event instanceof MouseEvent) || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+    const link = event.target.closest('a');
+    if (!link || !current) return;
+    event.preventDefault();
+    await checkpoint();
+    location.assign(link.href);
+  });
+  window.addEventListener('pagehide', checkpoint);
+  function fallback() {
+    location.replace((current?.series.page || wanted.page) + location.search);
+  }
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    cancelAnimationFrame(request);
+    fallback();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      cancelPress();
+      checkpoint();
+      cancelAnimationFrame(request);
+      request = 0;
+      previous = null;
+    } else wake();
+  });
   window.addEventListener('resize', resize);
   resize();
-  await show(wanted, 0);
-  const catalog = await getCatalog();
+  let last = [];
+  try { last = JSON.parse(sessionStorage.getItem(selectionKey) || '[]') || []; } catch { /* Optional. */ }
+  const catalogReady = getCatalog();
+  const first = last[0] && last[0] !== wanted.id ?
+    (await catalogReady).find(series => series.id === last[0]) || wanted : wanted;
+  const firstIndex = Number.isInteger(last[1]) && first.images[last[1]] ? last[1] : 0;
+  await show(first, firstIndex);
+  const catalog = await catalogReady;
   strip.populate(await rankZones(catalog, VIEW.sampleSize, VIEW.zones.length));
 }
-
-startDarkroom();
