@@ -1,244 +1,209 @@
-import { PHYSICS, PRINT, SAFELIGHTS, SAFELIGHT_PRESET } from './config.js';
+import { Atmosphere, atmosphere } from './atmosphere.js';
+import { EXPOSURE } from './developer.js';
+import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET, SPACE } from './config.js';
 
-const lamp = SAFELIGHTS[SAFELIGHT_PRESET];
+const material = SAFELIGHTS[SAFELIGHT_PRESET];
 const inset = 2 * PRINT.border;
 
-// The image reaches the border on all four sides, in both portrait and landscape.
 export function paperAspect(photoAspect) {
   return photoAspect <= 1 ?
     1 / ((1 - inset) / photoAspect + inset) :
     (1 - inset) * photoAspect + inset;
 }
 
-export function paperLayout(width, height, photoWidth, photoHeight) {
-  const aspect = paperAspect(photoWidth / photoHeight);
-  const w = Math.min(height * PRINT.paperHeight * aspect, width * PRINT.maxPaperWidth);
-  const h = w / aspect;
-  const border = Math.min(w, h) * PRINT.border;
-  const x = (width - w) / 2;
-  const y = (height - h) / 2;
-  return {
-    width, height,
-    paper: {x, y, width: w, height: h},
-    photo: {x: x + border, y: y + border, width: w - 2 * border, height: h - 2 * border}
-  };
-}
+const columns = 16, rows = 20;
 
-const floorShader = `
-  uniform vec2 uTray;
+const vertex = `#version 300 es
+  uniform mat4 uViewProjection, uModel;
+  uniform vec2 uSize, uPhases;
+  uniform float uTime, uSway;
+  out vec2 uv;
+  out vec3 world, normal;
+  out float depth;
   void main() {
-    // The pressed ribs stay on the same physical axis in both camera poses.
-    vec2 p = uTray.x > uTray.y ? uv : vec2(uv.y, 1.0 - uv.x);
-    float phase = (p.x - 0.5) * (6.283185 / 0.06);
-    float crest = 0.5 + 0.5 * cos(phase);
-    float ends = 1.0 - smoothstep(0.41, 0.455, abs(p.y - 0.5));
-    float ribs = ends * crest * (0.29 * crest - 0.58 * sin(phase));
-    color = vec4(vec3(0.10, 0.02, 0.015) * (1.0 + ribs), 1);
+    int tri = gl_VertexID / 6, corner = gl_VertexID % 6;
+    // Top-left UV with counterclockwise triangles when seen from the front.
+    const vec2 corners[6] = vec2[6](vec2(0,0), vec2(0,1), vec2(1,0),
+                                    vec2(1,0), vec2(0,1), vec2(1,1));
+    uv = (vec2(tri % ${columns}, tri / ${columns}) + corners[corner]) / vec2(${columns}, ${rows});
+    float w1 = uv.y * 2.2 + uTime * 0.60 + uPhases.x;
+    float w2 = uv.x * 3.1 + uTime * 0.45 + uPhases.y;
+    float swell = (sin(w1) * 0.025 + sin(w2) * 0.012) * uSway;
+    vec2 local = (uv - 0.5) * uSize * vec2(1, -1);
+    world = (uModel * vec4(local, swell, 1)).xyz;
+    vec2 slope = vec2(0.0372 * cos(w2), -0.055 * cos(w1)) * uSway / uSize;
+    normal = mat3(uModel) * normalize(vec3(-slope, 1));
+    gl_Position = uViewProjection * vec4(world, 1);
+    depth = gl_Position.w;
   }
 `;
 
-// UV (0,0) in the intermediate target is the far left corner of the tray.
-// The height-to-screen projection happens later, in the liquid pass.
-const printVertex = `#version 300 es
-  out vec2 uv, local;
-  uniform vec2 uTray, uSize, uCenter, uRotation;
-  uniform float uPad;
-  void main() {
-    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5;
-    local = corner * (uSize + 2.0 * uPad);
-    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
-    uv = (uCenter + rotation * local) / uTray;
-    gl_Position = vec4(uv * 2.0 - 1.0, 0, 1);
-  }
-`;
-
-const shadowShader = `
-  in vec2 local;
-  uniform vec2 uSize, uLampDir;
-  uniform float uRadius, uOpacity;
-  void main() {
-    vec2 offset = local + uLampDir * uRadius;
-    float d = length(max(abs(offset) - 0.5 * uSize, 0.0)) / uRadius;
-    color = vec4(0, 0, 0, uOpacity * ${PRINT.shadowStrength} * exp(-d*d));
-  }
-`;
-
-// The lifted corners are already in screen pixels. Recover the projective
-// weights so a slanted photo stays continuous across the quad's diagonal.
-const liftedVertex = `#version 300 es
-  out vec2 uv, local;
-  uniform vec4 uTop, uBottom;
-  uniform vec2 uViewport, uSize, uTray, uCenter, uRotation;
-  float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
-  void main() {
-    vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    vec2 a = uBottom.zw - uTop.zw;
-    vec2 b = uBottom.zw - uBottom.xy;
-    vec2 c = uTop.zw + uBottom.xy - uTop.xy - uBottom.zw;
-    vec2 weights = vec2(cross2(c, b), cross2(a, c)) / cross2(a, b);
-    float w = 1.0 + dot(q, weights);
-    vec4 row = mix(uTop, uBottom, q.y);
-    vec2 screen = mix(row.xy, row.zw, q.x) / uViewport;
-    gl_Position = vec4((screen - 0.5) * vec2(2, -2) * w, 0, w);
-
-    local = (q - 0.5) * uSize;
-    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
-    uv = (uCenter + rotation * local) / uTray;
-  }
-`;
-
-const printShader = `
-  in vec2 local;
-  uniform sampler2D uPhoto;
-  uniform vec2 uSize, uTray, uPool, uLampDir, uOrigin;
-  uniform float uDev, uSolar, uOpacity, uDepth, uLift, uLight;
-  const vec3 lamp = vec3(${lamp.light});
-
-  float hash(vec2 p) {
-    vec3 h = fract(vec3(p.xyx) * 0.1031);
-    h += dot(h, h.yzx + 33.33);
-    return fract((h.x + h.y) * h.z);
-  }
-  float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = smoothstep(vec2(0), vec2(1), fract(p));
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
-               mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-  }
-  float printTone(vec3 rgb) {
-    float L = dot(rgb, vec3(${PRINT.luminance}));
-    float lt = mix(L, 4.0 * L * (1.0 - L) * ${PRINT.solarCurve}, uSolar);
-    float edge = (L - ${PRINT.mackieCenter}) / ${PRINT.mackieWidth};
-    float mackie = uSolar * exp(-edge * edge) * ${PRINT.mackieStrength};
-    return clamp(lt + mackie, 0.0, 1.0);
-  }
-  float exposure(float tone, vec2 paperUV) {
-    if (uDev <= 0.0) return 0.0;
-    if (uDev >= 1.0) return 1.0;
-    float spread = uDev * ${PRINT.spread} - distance(paperUV, uOrigin)
-      + (noise(paperUV * float(${PRINT.noiseFrequency})) - 0.5) * ${PRINT.noiseAmplitude};
-    float t0 = tone * ${PRINT.thresholdRange};
-    return smoothstep(0.0, 1.0, clamp((spread - t0) / ${PRINT.toneWidth}, 0.0, 1.0));
-  }
+const faceShader = `
+  ${atmosphere}
+  ${EXPOSURE}
+  in vec3 world, normal;
+  in float depth;
+  uniform vec3 uEye;
+  uniform vec2 uSize, uLatent;
+  uniform float uSelected, uVisible;
+  uniform bool uHasState;
+  uniform float uFixed;
+  uniform sampler2D uPhoto, uState;
 
   void main() {
+    vec2 screen = gl_FragCoord.xy / uScreen;
+    float dist = length(world - uEye);
+    float away = max(0.0, uFocus - uSelected);
+    float b = clamp(abs(depth - uFocusDistance) / 3.0 + 0.75 * away, 0.0, 1.0);
     float shortSide = min(uSize.x, uSize.y);
-    float border = shortSide * ${PRINT.border};
-    vec2 edge = 0.5 * uSize - abs(local);
+    vec2 edge = min(uv, 1.0 - uv) * uSize;
     float d = min(edge.x, edge.y);
-    float aa = 0.5 * max(fwidth(local.x), fwidth(local.y));
-    float mask = smoothstep(-aa, aa, d);
-    float printed = smoothstep(border - aa, border + aa, d);
+    float aa = max(fwidth(d), 0.00001);
+    float blur = 0.095 * shortSide * b*b;
+    float opacity = smoothstep(0.0, aa + blur, d) * uVisible;
+    if (opacity < 0.004) discard;
 
-    // ImageBitmap's first row and the top of the inner rectangle both have v=0.
-    vec2 paperUV = local / uSize + 0.5;
-    vec2 photoUV = local / (uSize - 2.0 * border) + 0.5;
-    vec3 rgb = texture(uPhoto, photoUV).rgb;
-    float tone = printTone(rgb);
-    float paperLum = mix(1.0, tone, printed * exposure(tone, paperUV));
-    vec3 paper = mix(vec3(${lamp.ink}), vec3(${lamp.paper}), paperLum);
+    vec3 state = vec3(0, uLatent);
+    vec2 gradient = vec2(0);
+    if (uHasState) {
+      state = texture(uState, uv).rgb;
+      if (uFixed < 1.0) {
+        vec2 h = 1.0 / vec2(textureSize(uState, 0));
+        gradient = vec2(texture(uState, uv + vec2(h.x, 0)).r - texture(uState, uv - vec2(h.x, 0)).r,
+                        texture(uState, uv + vec2(0, h.y)).r - texture(uState, uv - vec2(0, h.y)).r);
+      }
+    }
+    gradient *= 1.0 - uFixed;
+    float wet = state.r * (1.0 - uFixed);
+    float border = shortSide * ${PRINT.border};
+    vec2 photoUV = ((uv - 0.5) * uSize) / (uSize - 2.0 * border) + 0.5;
+    vec2 texels = photoUV * vec2(textureSize(uPhoto, 0));
+    float footprint = max(length(dFdx(texels)), length(dFdy(texels)));
+    float lod = max(0.0, log2(max(footprint, 0.001))) + b * float(${SPACE.blur});
+    vec3 rgb = textureLod(uPhoto, photoUV + gradient * 0.004, lod).rgb;
+    float Lt = printTone(rgb, state.b);
+    float p = mix(exposure(Lt, state.g, uv), 1.0, uFixed);
+    float inner = gl_FrontFacing ? smoothstep(border - aa - blur, border + aa + blur, d) : 0.0;
+    float ghost = mix(1.0, Lt, ${PRINT.ghost});
+    float paperLum = mix(1.0, mix(ghost, Lt, p), inner);
+    vec3 paper = mix(vec3(${material.ink}), vec3(${material.paper}), paperLum);
 
-    // Anchor the fiber and curl to the paper.
-    float fiber = (noise(local / shortSide * vec2(98, 190)) - 0.5) * 0.04;
-    float curl = 0.06 * smoothstep(0.31, 0.5, abs(paperUV.x - 0.5));
-    vec2 facing = max(vec2(0), sign(local) * uLampDir);
-    float rim = (edge.x < edge.y ? facing.x : facing.y)
-      * (1.0 - smoothstep(0.0, max(2.0 * aa, 0.014 * shortSide), d));
-    paper *= 1.0 + fiber - curl + 0.28 * rim;
+    // A moving caustic projected vertically from the surface. It stays in
+    // the water's coordinate system as sheets tilt and flex through the light.
+    vec2 projected = world.xz * vec2(0.43, 2.23) + uTime * vec2(0.014, -0.009);
+    // Refract the downward projection slightly with depth. On upright,
+    // focused sheets this keeps the light from forming straight stripes.
+    projected += vec2(0.032, 0.057) *
+      sin(world.y * vec2(4.2, 6.7) + 0.4*uTime + projected.yx * 5.0);
+    float caustic = texture(uLightMap, fract(projected)).g;
+    float height = smoothstep(-1.65, 1.65, world.y);
+    vec3 n = normalize(gl_FrontFacing ? normal : -normal);
+    float facing = max(0.0, dot(n, normalize(vec3(0.53, 1, 0.6))));
+    float beam = texture(uLightMap, screen).r;
+    float lighting = (1.10 + 0.37 * height + 0.40 * facing + 0.62 * beam)
+                   * (1.0 + caustic * mix(0.10, 0.35, height));
+    vec3 reflected = paper * lamp * lighting * (1.0 - 0.04 * wet);
+    reflected += lamp * 0.5 * smoothstep(0.010, 0.062, length(gradient));
+    reflected *= 1.0 - away * 0.65;
 
-    float radius = min(uTray.x, uTray.y) * ${PRINT.poolRadius};
-    float spot = 1.0 - smoothstep(0.0, radius, distance(uv * uTray, uPool));
-    float amount = mix(${PRINT.ambient}, 1.0, mix(spot, 1.0, uLift));
-    vec3 tint = vec3(0.045, 0.006, 0.004);
-    vec3 dark = mix(paper * lamp * amount, tint, uDepth * 0.35 * (1.0 - uLift));
-    vec3 lit = mix(vec3(1), rgb, printed);
-    color = vec4(mix(dark, lit, uLight), mask * uOpacity);
+    float trans = transmission(dist);
+    vec3 water = haze(screen, beam);
+    vec3 fogged = mix(fogColor, reflected, trans)
+                + (water - fogColor) * (1.0 - trans);
+    vec3 lit = mix(vec3(1), rgb, inner);
+    color = vec4(finish(fogged, lit, screen), opacity);
   }
 `;
-
-function uniforms(print, scene) {
-  const {x, y, width, height, angle, depth, dev, solar, origin, opacity = 1} = print;
-  const {pool, trayWidth = PHYSICS.width, trayHeight = PHYSICS.height} = scene;
-  const cos = Math.cos(angle), sin = Math.sin(angle);
-  const dx = trayWidth * (1.9 / 3) - x, dy = -y;
-  const distance = Math.hypot(dx, dy) || 1;
-  return {
-    uTray: [trayWidth, trayHeight], uCenter: [x, y], uSize: [width, height],
-    uRotation: [cos, sin], uPool: [pool.x, pool.y],
-    uLampDir: [(dx * cos + dy * sin) / distance, (dy * cos - dx * sin) / distance],
-    uOrigin: origin || [0.5, 0.5], uDev: dev, uSolar: solar, uDepth: depth, uOpacity: opacity
-  };
-}
 
 export class Print {
   constructor(gpu) {
     this.gpu = gpu;
-    this.floor = gpu.program(floorShader);
-    this.shadow = gpu.program(shadowShader, printVertex);
-    this.lifted = gpu.program(printShader, liftedVertex);
-    this.display = gpu.program(printShader, printVertex);
+    this.space = new Atmosphere(gpu);
+    this.face = gpu.program(faceShader, vertex);
     this.photos = new Map();
+    this.focused = null;
   }
 
-  setPhoto(id, bitmap) {
+  upload(bitmap, texture = null) {
     const gl = this.gpu.gl;
-    const texture = this.photos.get(id) || gl.createTexture();
-    if (!texture) throw new Error('Could not create a print texture.');
-    this.photos.set(id, texture);
+    texture = texture || gl.createTexture();
+    if (!texture) throw new Error('Could not allocate a photograph.');
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // Match the bitmap's first row to the top of the paper.
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     gl.generateMipmap(gl.TEXTURE_2D);
-    if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the print.');
-  }
-
-  draw(target, prints, scene) {
-    const {gpu} = this;
-    const gl = gpu.gl;
-    const {trayWidth = PHYSICS.width, trayHeight = PHYSICS.height} = scene;
-    const texel = Math.max(trayWidth / target.width, trayHeight / target.height);
-    gpu.draw(this.floor, target, {uTray: [trayWidth, trayHeight]});
-
-    gl.enable(gl.BLEND);
-    for (const print of prints) {
-      if (print.id === scene.selectedId) continue;
-      const texture = this.photos.get(print.id);
-      if (!texture) continue;
-      const pose = uniforms(print, scene);
-      const radius = PRINT.shadowRadius * (0.2 + 0.6 * (1 - print.depth));
-      // Each shadow falls on all deeper prints and the floor. Leave depth intact.
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-      gpu.draw(this.shadow, target, {...pose, uPad: 4 * radius, uRadius: radius});
-
-      // Source alpha is edge coverage. The constant alpha makes the stored
-      // value mix(background depth, print depth, coverage) even at the edges.
-      gl.blendColor(0, 0, 0, print.depth);
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gpu.draw(this.display, target, {...pose, uPad: texel, uPhoto: texture, uLift: 0, uLight: 0});
+    if (gl.getError() !== gl.NO_ERROR) {
+      gl.deleteTexture(texture);
+      throw new Error('Could not upload the print.');
     }
-    gl.disable(gl.BLEND);
+    return texture;
   }
 
-  drawLifted(print, scene, corners) {
-    const texture = this.photos.get(print.id);
-    if (!texture) return;
+  setPhoto(id, bitmap) {
+    this.photos.set(id, this.upload(bitmap, this.photos.get(id)));
+  }
+
+  setFocused(id, bitmap) {
+    this.releaseFocused();
+    this.focused = {id, texture: this.upload(bitmap)};
+  }
+
+  releaseFocused() {
+    if (this.focused) this.gpu.gl.deleteTexture(this.focused.texture);
+    this.focused = null;
+  }
+
+  draw(scene, prints, developer) {
     const {gl} = this.gpu;
+    const {viewProjection: vp, eye, selectedId, focusDistance, focus, flash, light, fade} = scene;
+    const shared = {
+      uViewProjection: vp, uEye: eye, uTime: scene.reduced ? 0 : scene.time,
+      uScreen: [gl.drawingBufferWidth, gl.drawingBufferHeight], uLightMap: this.space.map.texture,
+      uFocusDistance: focusDistance, uFocus: focus, uFlash: flash, uFade: fade, uLight: light
+    };
+    this.space.draw(scene, shared);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    this.gpu.draw(this.lifted, null, {
-      ...uniforms(print, scene), uPhoto: texture,
-      uViewport: [scene.width, scene.height], uDev: 1, uLift: scene.lift, uLight: scene.light,
-      uTop: [...corners[0], ...corners[1]], uBottom: [...corners[2], ...corners[3]]
-    });
+    // Draw from far to near so soft, translucent edges reveal the next sheet.
+    const visible = [];
+    for (const p of prints) {
+      const m = p.model;
+      const z = vp[3] * m[12] + vp[7] * m[13] + vp[11] * m[14] + vp[15];
+      const away = Math.max(0, focus - p.focus);
+      const near = 1.76 + away * Math.max(0, focusDistance + 0.3 - 1.76);
+      const x = Math.min(1, Math.max(0, (z - near) / 0.76));
+      const visibility = p.focus + (1 - p.focus) * x*x*(3 - 2*x);
+      if (z > 0 && z < 15 && visibility > 0.001) visible.push({p, z, visibility});
+    }
+    visible.sort((a, b) => b.z - a.z);
+    for (const {p, visibility} of visible) {
+      const focused = this.focused?.id === p.id && selectedId === p.id;
+      const photo = focused ? this.focused.texture : this.photos.get(p.id);
+      if (!photo) continue;
+      const state = developer.texture(p);
+      this.gpu.draw(this.face, null, {
+        ...shared, uPhoto: photo, uState: state || photo, uHasState: Boolean(state),
+        uSize: [p.width, p.height], uPhases: [p.phase, p.phase2], uSway: scene.reduced ? 0 : p.sway,
+        uModel: p.model, uFixed: p.fixed, uLatent: [p.dev, p.solar], uSelected: p.focus,
+        uVisible: visibility * (p.id === selectedId ? 1 : 1 - light)
+      }, gl.TRIANGLES, 6 * columns * rows);
+    }
+    if (light < 0.999) this.space.drawParticles(scene, shared);
     gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
   }
 
   dispose() {
+    this.releaseFocused();
     for (const texture of this.photos.values()) this.gpu.gl.deleteTexture(texture);
     this.photos.clear();
+    this.space.map.dispose();
   }
 }

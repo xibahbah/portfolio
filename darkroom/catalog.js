@@ -48,7 +48,7 @@ function readEditorial(project, page, url) {
       };
     });
   } catch {
-    // The tray loader redirects to this gallery if the manifest is unavailable.
+    // The loader redirects to this gallery if the manifest is unavailable.
   }
   return series;
 }
@@ -104,6 +104,14 @@ export function loadOriginal(item, signal = null) {
   return openImage(item.src, item.alt, 'high', signal);
 }
 
+export function photoBitmap(source, longSide) {
+  const {width, height} = fit(source.naturalWidth, source.naturalHeight, longSide);
+  return createImageBitmap(source, {
+    imageOrientation: 'from-image',
+    resizeWidth: width, resizeHeight: height, resizeQuality: 'high'
+  });
+}
+
 async function loadThumbnail(item, longSide) {
   let source;
   try {
@@ -112,11 +120,7 @@ async function loadThumbnail(item, longSide) {
     if (item.thumb === item.src) throw error;
     source = await loadOriginal(item);
   }
-  const {width, height} = fit(source.naturalWidth, source.naturalHeight, longSide);
-  const bitmap = await createImageBitmap(source, {
-    imageOrientation: 'from-image',
-    resizeWidth: width, resizeHeight: height, resizeQuality: 'high'
-  });
+  const bitmap = await photoBitmap(source, longSide);
   // The gallery thumbnails have rounded dimensions. Use the full photograph's
   // proportions when known, and the decoded source for inline editorial images.
   const aspect = Number.isFinite(item.aspect) && item.aspect > 0

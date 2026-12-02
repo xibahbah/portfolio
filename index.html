@@ -7,10 +7,10 @@
   <link rel="icon" href="logo.png" type="image/png">
   <link rel="apple-touch-icon" href="logo.png">
   <noscript><meta http-equiv="refresh" content="0; url=photo.html"></noscript>
-  <link rel="stylesheet" href="darkroom/darkroom.css?submerged">
+  <link rel="stylesheet" href="darkroom/darkroom.css?volume">
 </head>
 <body>
-  <canvas id="tray" aria-hidden="true"></canvas>
+  <canvas id="volume" aria-hidden="true"></canvas>
   <header class="masthead">
     <div class="identity">
       <h1>Keith Gong</h1>
@@ -22,45 +22,44 @@
       <a href="photo.html" id="light-switch">Light</a>
     </nav>
   </header>
-  <main id="surface" aria-label="Developing tray" aria-describedby="key-help" aria-keyshortcuts="F P R"></main>
+  <main id="surface" aria-label="Darkroom" aria-describedby="key-help">
+    <button type="button" id="inspect" class="sr-only" aria-describedby="key-help">Approach</button>
+  </main>
   <footer class="work-info">
     <span id="hold-progress" aria-hidden="true"></span>
-    <p id="hint">Move to develop · Drag prints · Hold water to flash · Click to open</p>
-    <div id="caption" hidden>
-      <h2 id="print-title"></h2>
-      <p id="print-credits"></p>
-    </div>
+    <h2 id="print-title"></h2>
+    <p id="position" aria-live="off"></p>
+    <p id="hint">scroll = travel · click = approach · rub = develop · hold = flash</p>
   </footer>
-  <p class="sr-only" id="key-help">Tab lights a print. Enter opens it. F flashes, P pours and R resets.</p>
+  <p class="sr-only" id="key-help">Use the arrows to travel. Enter approaches the nearest print. Enter again to apply developer. F flashes. Escape returns to the field.</p>
   <dialog id="viewer" aria-labelledby="view-title" aria-describedby="view-help">
     <button type="button" id="close-view" autofocus>Close</button>
     <div id="view-caption" aria-live="polite">
       <span id="view-title"></span>
       <span id="credits"></span>
     </div>
-    <p class="sr-only" id="view-help">Left and Right move between photographs. Click or press Escape to return to the tray.</p>
+    <p class="sr-only" id="view-help">Left and Right move between photographs. Click or press Escape to return to the field.</p>
   </dialog>
   <p class="sr-only" id="announcement" role="status" aria-live="polite"></p>
   <noscript><a href="photo.html">View the portfolio in LIGHT</a></noscript>
   <script type="importmap">
   {
     "imports": {
-      "./gallery-data.js": "./gallery-data.js?submerged",
-      "./darkroom/gpu.js": "./darkroom/gpu.js?submerged",
-      "./darkroom/main.js": "./darkroom/main.js?submerged",
-      "./darkroom/catalog.js": "./darkroom/catalog.js?submerged",
-      "./darkroom/config.js": "./darkroom/config.js?submerged",
-      "./darkroom/camera.js": "./darkroom/camera.js?submerged",
-      "./darkroom/water.js": "./darkroom/water.js?submerged",
-      "./darkroom/waves.js": "./darkroom/waves.js?submerged",
-      "./darkroom/gestures.js": "./darkroom/gestures.js?submerged",
-      "./darkroom/print.js": "./darkroom/print.js?submerged",
-      "./darkroom/session.js": "./darkroom/session.js?submerged",
-      "./darkroom/physics.js": "./darkroom/physics.js?submerged",
-      "./darkroom/viewer.js": "./darkroom/viewer.js?submerged"
+      "./gallery-data.js": "./gallery-data.js?volume",
+      "./darkroom/gpu.js": "./darkroom/gpu.js?volume",
+      "./darkroom/main.js": "./darkroom/main.js?volume",
+      "./darkroom/catalog.js": "./darkroom/catalog.js?volume",
+      "./darkroom/config.js": "./darkroom/config.js?volume",
+      "./darkroom/atmosphere.js": "./darkroom/atmosphere.js?volume",
+      "./darkroom/developer.js": "./darkroom/developer.js?volume",
+      "./darkroom/camera.js": "./darkroom/camera.js?volume",
+      "./darkroom/gestures.js": "./darkroom/gestures.js?volume",
+      "./darkroom/print.js": "./darkroom/print.js?volume",
+      "./darkroom/session.js": "./darkroom/session.js?volume",
+      "./darkroom/viewer.js": "./darkroom/viewer.js?volume"
     }
   }
   </script>
-  <script type="module" src="darkroom/entry.js?submerged"></script>
+  <script type="module" src="darkroom/entry.js?volume"></script>
 </body>
 </html>

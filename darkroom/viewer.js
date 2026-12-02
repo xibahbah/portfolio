@@ -1,145 +1,140 @@
 import { INPUT, PRINT, VIEW } from './config.js';
-import { loadOriginal, printTitle } from './catalog.js';
-import { paperLayout } from './print.js';
+import { loadOriginal, photoBitmap } from './catalog.js';
 
-function smooth(t) {
-  return t * t * (3 - 2 * t);
+// A critically damped step response, normalized to finish at the swap.
+function exposure(t) {
+  return (1 - (1 + 7*t) * Math.exp(-7*t)) / (1 - 8 * Math.exp(-7));
 }
 
-export function makeViewer(tray, camera, { wake, lifted, landed, fallback }) {
+export function makeViewer(field, renderer, developer, {wake, fallback}) {
   const dialog = document.querySelector('dialog');
-  const caption = document.getElementById('view-caption');
-  let selected = null, loading = null, original = null, layout = null;
-  let lift = 0, light = 0, closing = false;
-  let pressX = null, swiped = false;
+  let request, image, selected, pending;
+  let delay = 0, elapsed = 0, light = 0, from = 0;
 
-  function fit() {
-    if (!selected) return;
-    const {width, height} = camera;
-    const reserved = Math.max(caption.offsetHeight, document.getElementById('close-view').offsetHeight);
-    const space = Math.min(height, Math.max(1, (height - 2 * reserved) / PRINT.paperHeight));
-    const aspect = original ? original.naturalWidth / original.naturalHeight : selected.aspect;
-    layout = paperLayout(width, space, aspect, 1);
-    if (original) {
-      const rect = layout.photo;
-      Object.assign(original.style, {
-        left: rect.x + 'px', top: rect.y + (height - space) / 2 + 'px',
-        width: rect.width + 'px', height: rect.height + 'px'
-      });
-    }
-  }
-
-  async function open(print) {
-    if (closing) return;
-    loading?.abort();
-    loading = new AbortController();
-    const {signal} = loading;
-    original?.remove();
-    original = null;
-    selected = print;
-    print.dev = 1;
-    tray.raise(print);
-    if (!dialog.open) {
-      lifted(print);
-      pressX = null;
-      swiped = false;
-      document.body.classList.add('viewing');
-      dialog.showModal();
-    }
-    document.getElementById('view-title').textContent = printTitle(print);
-    document.getElementById('credits').textContent = print.series.credits;
-    fit();
-    wake();
+  async function load(print) {
+    request = new AbortController();
+    const {signal} = request;
     try {
-      const image = await loadOriginal(print.item, signal);
-      await image.decode();
+      const original = await loadOriginal(print.item, signal);
+      await original.decode();
       if (signal.aborted) return;
-      image.id = 'original';
+      const bitmap = await photoBitmap(original, VIEW.focusedSize);
+      try {
+        if (signal.aborted) return;
+        renderer.setFocused(print.id, bitmap);
+      } finally {
+        bitmap.close();
+      }
+      image = original;
       image.draggable = false;
-      image.hidden = true;
-      original = image;
-      dialog.prepend(image);
-      fit();
+      image.id = 'original';
       wake();
     } catch {
       if (!signal.aborted) fallback(print.series.page);
     }
   }
 
-  function close() {
-    if (!selected || closing) return;
-    closing = true;
-    loading?.abort();
-    if (original) original.hidden = true;
+  function change(print) {
+    request?.abort();
+    renderer.releaseFocused();
+    image?.remove();
+    image = null;
+    selected = print;
+    pending = undefined;
+    delay = elapsed = 0;
+    if (print) {
+      developer.select(print, renderer.photos.get(print.id));
+      field.approach(print);
+      load(print);
+    } else {
+      developer.select(null, null);
+      field.back();
+    }
+  }
+
+  // Keep the old print in place as the white light recedes. Rapid key
+  // presses update the destination without restarting this transition.
+  function go(print) {
+    if (pending === undefined && (!print && !selected || print === selected)) return;
+    if (light > 0) {
+      if (pending === undefined) {
+        from = light;
+        elapsed = 0;
+      }
+      pending = print;
+      if (dialog.open) {
+        image.remove();
+        dialog.close();
+        document.body.classList.remove('viewing');
+      }
+    } else {
+      change(print);
+    }
     wake();
   }
 
-  // Keep the physical print at its resting pose. Animate a copy in screen space.
-  function draw(elapsed, scene) {
-    if (closing) {
-      const dimTime = Math.min(elapsed, light * VIEW.dimSeconds);
-      light = Math.max(0, light - dimTime / VIEW.dimSeconds);
-      lift = Math.max(0, lift - (elapsed - dimTime) / VIEW.dropSeconds);
-    } else {
-      const riseTime = Math.min(elapsed, (1 - lift) * VIEW.liftSeconds);
-      lift = Math.min(1, lift + riseTime / VIEW.liftSeconds);
-      light = Math.min(1, light + (elapsed - riseTime) / VIEW.lightSeconds);
+  function step(dt) {
+    const old = light;
+    if (pending !== undefined) {
+      elapsed = Math.min(VIEW.dimSeconds, elapsed + dt);
+      light = from * (1 - exposure(elapsed / VIEW.dimSeconds));
+      if (elapsed === VIEW.dimSeconds) change(pending);
+    } else if (selected?.finished && field.settled && image && light < 1) {
+      delay += dt;
+      light = exposure(Math.min(1, Math.max(0, (delay - VIEW.finishDelay) / VIEW.lightSeconds)));
     }
-    scene.lift = smooth(lift);
-    scene.light = smooth(light);
-    scene.selectedId = selected.id;
-    dialog.style.setProperty('--lit', String(scene.light));
-    if (original) original.hidden = closing || light < 1;
+    if (old !== light) document.body.style.setProperty('--lit', String(light));
+    return light;
+  }
 
-    if (closing && lift === 0) {
-      original?.remove();
-      original = null;
-      dialog.close();
-      document.body.classList.remove('viewing');
-      landed(selected);
-      selected = null;
-      closing = false;
-      scene.selectedId = null;
-      return null;
-    }
-    const corners = camera.corners(selected).map(([x,y], i) => {
-      const tx = scene.width / 2 + ((i & 1) - 0.5) * layout.paper.width;
-      const ty = scene.height / 2 + ((i >> 1) - 0.5) * layout.paper.height;
-      return [x + (tx - x) * scene.lift, y + (ty - y) * scene.lift];
+  // Use projected inner corners after the last camera update. At white
+  // light the shader has zero sway and the plane faces the screen exactly.
+  function align() {
+    if (light < 1 || !image || pending !== undefined) return;
+    const {width, height} = selected;
+    const border = PRINT.border * Math.min(width, height);
+    const u = border/width, v = border/height;
+    const tl = field.project(selected, u, v);
+    const br = field.project(selected, 1-u, 1-v);
+    Object.assign(image.style, {
+      left: tl.x + 'px', top: tl.y + 'px',
+      width: (br.x-tl.x) + 'px', height: (br.y-tl.y) + 'px'
     });
-    return {print: selected, corners};
+    if (!dialog.open) {
+      document.getElementById('view-title').textContent = document.getElementById('print-title').textContent;
+      document.getElementById('credits').textContent = selected.series.credits;
+      dialog.prepend(image);
+      document.body.classList.add('viewing');
+      dialog.showModal();
+    }
   }
 
   function navigate(direction) {
-    const index = tray.prints.indexOf(selected);
-    open(tray.prints[(index + direction + tray.prints.length) % tray.prints.length]);
+    const n = field.prints.length;
+    const index = (pending || selected).index;
+    go(field.prints[(index + direction + n) % n]);
   }
-  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
-  dialog.addEventListener('keydown', event => {
-    if (event.key === 'ArrowRight') navigate(1);
-    else if (event.key === 'ArrowLeft') navigate(-1);
-    else return;
-    event.preventDefault();
-  });
+
+  let press = null;
+  dialog.addEventListener('cancel', event => { event.preventDefault(); go(null); });
   dialog.addEventListener('pointerdown', event => {
-    swiped = false;
-    pressX = event.clientX;
+    if (event.isPrimary) press = event;
   });
   dialog.addEventListener('pointerup', event => {
-    if (event.pointerType === 'touch' && pressX !== null && Math.abs(event.clientX - pressX) >= INPUT.swipePx) {
-      swiped = true;
-      navigate(event.clientX < pressX ? 1 : -1);
-    }
+    if (!press || !event.isPrimary || event.pointerType !== 'touch') return;
+    const dx = event.clientX - press.clientX, dy = event.clientY - press.clientY;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < INPUT.swipePx) return;
+    press = null;
+    if (Math.abs(dx) > Math.abs(dy)) navigate(dx < 0 ? 1 : -1);
+    else go(null);
   });
   dialog.addEventListener('click', event => {
-    // The opening touch can generate a click after showModal().
-    if (event.detail === 0 || (pressX !== null && !swiped)) close();
-    pressX = null;
-    swiped = false;
+    if (press || event.detail === 0) go(null);
+    press = null;
   });
   return {
-    open, draw, fit,
-    get active() { return selected !== null; },
-    get settled() { return !closing && light === 1; }
+    go, navigate, step, align,
+    get selected() { return selected; },
+    get lit() { return dialog.open; }
   };
 }

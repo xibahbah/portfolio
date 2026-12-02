@@ -6,77 +6,63 @@ The root of this checkout is the static site for keithgong.com. Each HTML file i
 
 Photo is one ordered collection of 23 pictures. Its lightbox uses the full URL from each PHOTOS entry, including the thumbnail for Moses. Editorial has one project, Selin Magazine, with five images and the credit “September Issue · 2025”. The existing editorial page and thumbs/_selin.json contain the same five originals. Both the desktop editorial gallery and darkroom now read the JSON image list embedded in editorial.html, so the darkroom works on static hosts that omit underscore-prefixed files. Commercial contains film work and remains in the existing site. The original home gives the location as “New York / Shanghai”. The galleries supply empty alt strings and no separate photographer credits for individual pictures.
 
-## Prints under water
+## Underwater space
 
-### A. Tray floor and paper
+The new home uses native WebGL2 with custom shaders and no new dependencies. The earlier tray, liquid height field, shadows, floating stacks and light pool are gone. The original gallery routes and photographs are unchanged.
 
-The tray is 3 by 2 world units. The orthographic texture is 2048 × 1365. Its RGB channels store the underwater materials. Its alpha stores depth, including edge coverage. Shadows darken earlier layers without altering their depth.
+### Camera and paper
 
-- Sine-profile ribs on the dark plastic repeat every 6% of the tray's long side. Each photograph keeps its original proportions and orientation inside a border 5% of the paper's short side. The tray uses textures up to 512 pixels on the long side. The viewer uses the original.
-- Five piles use seeded Gaussian offsets, angles up to 18° in either direction and three sizes in the ratio 1, 0.8, 0.62. Combined paper area is 55% of the floor. Overlaps reduce the covered area to roughly 44%. Soft separation keeps the centers accessible. The walls contain even tilted corners.
-- The stacking order sets depth from 0.15 at the surface to 1 on the floor. Raising a print updates its depth and shadow. Shadows spread and soften closer to the surface, falling away from the lamp onto deeper prints. Depth mixes in up to 35% liquid tint. Fiber variation, a slight curl and light on the facing edge give blank sheets texture.
-- A 2.5-second diagonal pour starts developing the closest 14 prints. The pointer adds up to 40% light to the 60% ambient level. First contact sets a local origin. Development spreads from there at up to 0.5 per second. Flash adds the remaining undeveloped fraction to solarization. Gallery and keyboard order are independent of stacking order.
+The camera looks along −Z. Each of the 28 sheets has its own position in gallery order, spaced 1.8 units apart with up to 0.4 units of jitter. The positions alternate across the path. Portrait screens use a more vertical arrangement. Five photographs start developed, sampled randomly from five stretches of the collection. One of the first two is always developed, so both states appear on entry.
 
-### B. Water height
+Travel uses an exponential response of 6 per second. Focus, current, parallax and return use critically damped springs. Left and Right add a slight vertical arc between photographs. The lens has a 38° field of view across the shorter screen dimension. In the field, each sheet is 1.5 units high. During approach it turns toward the camera and adjusts size to fit within 78% of the screen height and 92% of its width at a distance of 2.1 units. Passing sheets fade out before crossing the camera. Picking intersects the same moving 16 × 20 surface that the GPU draws, including the bend. It ignores papers lost in fog.
 
-A 384 × 256 height field replaces the screen-space dye solver. Two CPU arrays hold the current and previous heights. The wave equation uses a four-neighbor Laplacian and damps velocity by 0.992 per step at 120 Hz. Pointer speed sets the drop strength. Moving prints leave small wakes. A lift and a landing displace water in opposite directions, including a ring that starts around the paper's perimeter.
+The field uses mipmapped textures up to 768 px on the long side. Only a focused photograph requests a texture up to 2048 px. The browser releases that texture on departure. Each image keeps its orientation and proportions inside a border measuring 5% of the shorter paper side. The first portrait's head-down pose is in the source.
 
-The GPU computes the gradient and Laplacian, adding two animated octaves of periodic height noise. Even undisturbed water bends the reflection and casts moving light patterns. Keeping the original heights on the CPU lets the pointer sample the same field without GPU readback.
+### Light and depth
 
-### C. Camera and water surface
+A red vertical gradient, exponential depth fog and six gently varying shafts fill the space. A small light texture also carries an animated caustic pattern. The pattern projects down onto world XZ with a slight bend through the liquid so upright sheets receive curved lines. Nine hundred instanced particles circulate around the viewer. Sheets away from the focal plane use coarser mip levels and softer edges. Distant particles become faint discs. A tone curve lifts the paper highlights while keeping ink and deep water dark.
 
-The camera has a 35° vertical field of view and looks down at 58° from horizontal. The near rim spans about 85% of the frame. On wide, short screens the camera backs up to leave room for the header and caption. Portrait screens view the same tray from its short edge. The two offscreen targets transpose, and the photographs stay upright.
+### Development and color
 
-Screen rays intersect the water, the sloped inner walls, the rolled rim and the outer wall above a dark bench. The rim and floor are 0.18 units apart. The thin waterline follows the rounded corners.
+Each open latent print has a 512 × 512 half-float state texture containing wetness, development, solarization and revealed image fraction. A click adds a Gaussian drop. A stroke joins successive pointer coordinates so it stays continuous at speed. The advancing edge follows the gradient and curl of two moving fields. Wet paper darkens by 4%, with refraction and a highlight along the front. Latent image visibility starts at 7%.
 
-The water normal offsets the entire underwater image according to depth. The height Laplacian modulates caustic brightness between 0.6 and 1.8. Absorption attenuates RGB by (0.90, 0.80, 0.80). Fresnel reflection shows a dim room and one soft red rectangular light toward the far side. Sharp glints have exponent 200. After exponential tone mapping at exposure 1.4, a display curve raises the pale paper while keeping the darkest tones close to black. A soft vignette and grain finish the image. There is no bloom.
+At intervals of 0.1 s, the GPU averages the four channels down to one pixel. A fence and a pixel pack buffer let the browser read those 16 bytes asynchronously. Spread speeds up fourfold above 60% average wetness. At 95% mean image formation the last wet edges clear, with a 400 ms pause before a 900 ms shift to white light and true color. The browser then places the unfiltered original image over the projected inner corners. The print returns to red-lit monochrome in the field.
 
-The cursor uses the same ray and a bilinear estimate of the refracted position, then checks the topmost print. Drag distance is measured in CSS pixels. The four projected corners of a lifted print straighten and grow into the viewer over 600 ms. The rest fades to black. The decoded original appears when the lights are on. The print stays developed when it returns.
-
-### Settings for visual review
-
-Edit `WATER` in `darkroom/config.js` and reload. Red is the default. Amber is available through `SAFELIGHT_PRESET` only.
-
-| Setting | Default | Effect of increasing it |
-| --- | --- | --- |
-| `reflection` | 12 | Brighter reflected panel near the far edge |
-| `glint` | 0.32 | Stronger sharp highlights |
-| `refract` | 0.13 | More sideways displacement of paper edges and ribs |
-| `caustic` | 0.055 | More contrast in the moving underwater light |
-| `roughness` | 0.025 | More surface movement and a more fragmented reflection at rest |
-
-The first render had subdued paper and a faint rim. The final tuning brightens both, increases the reflected panel intensity and reduces the idle wave slopes. The paper is red-lit, so its highlights look pale pink.
-
-### Performance and persistence
-
-The screen pixel ratio is capped at 2. If the mean visible frame interval over a rolling two seconds exceeds 20 ms, both offscreen targets halve their long sides, to 1024 and 192. The wave heights and velocities are resampled. This happens at most once per page load. Simulation pauses in a hidden tab and rendering stops while a color original is stationary.
-
-A new tab-scoped storage key isolates tray-space positions from the former screen-space layout. It preserves stacking order, development, solarization and poses on return from a gallery. Individual image titles are absent from the site data. Captions show the series with the available editorial credits or the site owner's name.
+A 12-print memory cache retains partial exposure while the page is open. Inactive prints pause. Evicting an unfinished print discards its wet pattern. Completed prints stay developed. Session storage also saves their IDs, average solarization and travel position across reloads and gallery visits. Partial masks stay in GPU memory and do not survive reloads. Storage failure only affects persistence.
 
 ## Local preview and controls
 
-Run `python3 serve.py` from this checkout and open [the local darkroom](http://127.0.0.1:8000/?mode=dark). This explicitly selects DARK. Otherwise the saved LIGHT preference or the reduced-motion default can take you to the gallery. Missing WebGL2, unavailable float render targets, context loss or inaccessible textures also fall back to an existing gallery.
+Run `python3 serve.py` in this checkout and open [the darkroom](http://127.0.0.1:8000/?mode=dark). The server binds to loopback and sends no-cache headers for HTML, CSS and JavaScript. The import map versions all home modules together.
 
-The local server binds to loopback. It sends `Cache-Control: no-store, no-cache, must-revalidate` for HTML, CSS and JavaScript and ignores conditional timestamps for those files. The home page versions the stylesheet, entry script and module imports together. No hosting settings changed.
+- Scroll or swipe vertically to travel. Click, tap or press Enter to approach.
+- Rub with the button or finger down. A single click or tap on the focused print starts a drop. Enter drops developer at the center.
+- Hold empty water for 500 ms or press F to flash. Each unfinished pixel gains 0.15 development and solarization proportional to 80% of its remaining undeveloped fraction.
+- Left and Right move in gallery order. Scroll, Escape or a click outside the sheet returns to the field. In full color, click anywhere to return or swipe sideways to navigate.
+- LIGHT opens the corresponding gallery. Reduced motion defaults to the existing gallery. Explicit DARK uses stationary poses and fades between them. Missing WebGL2, unsupported floating-point targets, inaccessible textures or context loss return to the existing gallery.
 
-- Move to illuminate and develop. Stir to move nearby prints. Dragging a print more than 6 px raises and moves it. A stationary press on empty liquid flashes after 500 ms.
-- F flashes, P repeats the pour from the current positions, and R clears exposure and solarization. Tab lights a print. Enter or Space opens it.
-- Click or tap to open. Left, Right or a horizontal swipe follow the original Photo and Editorial order. Escape or a click returns to the tray.
+## Settings for review
+
+| File | Setting | Default | Effect of increasing it |
+| --- | --- | --- | --- |
+| `darkroom/config.js` | `SPACE.fog` | 0.22 | Hides distant papers sooner |
+| `darkroom/config.js` | `SPACE.blur` | 5 | Softens image detail farther from focus |
+| `darkroom/config.js` | `SPACE.shafts` | 0.14 | Brightens the six light shafts |
+| `darkroom/developer.js` | `DEVELOPER.spread` | 0.06 | Moves the wet edge faster, in paper widths per second |
+| `darkroom/developer.js` | `DEVELOPER.accelerateAt` | 0.6 | Delays the faster spread |
+| `darkroom/config.js` | `PRINT.developmentRate` | 0.6 | Reveals the image more quickly after wetting |
 
 ## Verification
 
-Chromium on an Apple M1 Pro with ANGLE/Metal rendered the desktop and emulated touch layouts. Controlled comparisons removed one shader term at a time. The browser also compared all 28 images with the gallery originals. The head-down pose in the first Photo and on the Selin cover matches the sources.
-
 | Check | Result | Observation |
 | --- | --- | --- |
-| A continuous reflection over floor and paper | Pass | Largest changes in the far quarter, including areas that straddle paper edges |
-| Whole edges move under ripples | Pass | A drop displaced the silhouettes in an isolated depth rendering |
-| Moving caustics | Pass | Brightness changed across the floor, blank sheets and developed prints |
-| Tray construction and perspective | Pass | Ribs, inner wall, waterline and rim visible. Far plane width about 78% of near width at 1440 × 900 |
-| Bright paper | Pass | Median brightness 112 on blank paper, 28 on printed areas and 18 on the floor on a 0–255 scale. Specular peaks can be brighter |
-| Picking and dragging | Pass | On over 41,000 samples near still and disturbed water, picking agreed with rendered depth within one CSS pixel. All 28 prints were reachable |
-| Clean color viewer | Pass | Unfiltered original, arrow keys, touch swipe, Escape, click and both ripples |
+| Underwater light and depth | Pass | Red fog, moving shafts, caustics, suspended particles and soft distant sheets |
+| Travel | Pass | All 28 stops and projected centers reachable on desktop and emulated portrait phone |
+| Approach and focus pull | Pass | Approach settled in 1.09–1.10 s in 30, 60 and 120 Hz simulations, next print in 1.06–1.07 s |
+| Local development and single drop | Pass | Distant pixels stayed dry during a stroke. One central drop reached the color original in about 11 s. A corner drop on a narrow sheet took about 24 s to develop |
+| Color reveal | Pass | Original URL, correct aspect ratio, no CSS filter |
+| Persistence | Pass | Partial stroke resumed after switching away. Finished image survived return and reload |
+| 60 fps target and console | Pass | M1 Pro, Chromium headless shell with Metal, 1440 × 900 CSS pixels, DPR 1 and 2. About 120 animation callbacks/s during travel and rubbing, no console errors |
 
-The Chromium headless shell averaged 119.6 animation callbacks per second over seven seconds at 1440 × 900 CSS pixels at DPR 1 and 2, including pointer motion. Median interval was 8.3 ms and the 99th percentile was at most 9.3 ms. This measures browser scheduling on one machine. Both targets halved during a forced slowdown. Chromium also passed normal reload, console, flash, storage, reduced motion, graphics fallback and LIGHT/DARK checks. Safari and physical phones remain unverified.
+The performance test measures browser animation timing over seven seconds per task. During forced slowdown, a rolling two-second mean above 20 ms cut particles from 900 to 450 and disabled shafts. Pixel ratio is capped at 2. The stationary DOM original and hidden tabs suspend animation. Additional checks covered phone gestures, flash, eviction, rapid navigation, normal reload, graphics fallback, reduced motion and LIGHT/DARK. Safari and physical phones remain unverified.
 
-TypeScript `--allowJs --checkJs --noEmit` and ESLint's recommended rules passed on the darkroom modules and shared gallery data. This static repository has no dependencies to install or build script to run. Static checks cover local references on 13 HTML pages, the versioned imports, Python server syntax and the site archive. Cloudflare's hosted email decoder is outside the checkout.
+TypeScript checkJs and ESLint recommended rules passed. No dependency manifest or build script exists. Static validation covers references in 13 HTML pages, the versioned module graph, Python preview server syntax and the Git archive. Cloudflare's hosted email decoder is outside this checkout.

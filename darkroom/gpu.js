@@ -28,7 +28,7 @@ function compile(gl, type, source) {
 export class GPU {
   constructor(canvas) {
     const gl = canvas.getContext('webgl2', {
-      alpha: false, antialias: false, depth: false, stencil: false,
+      alpha: false, antialias: false, depth: true, stencil: false,
       premultipliedAlpha: false
     });
     if (!gl || !(gl.getExtension('EXT_color_buffer_float') ||
@@ -79,7 +79,7 @@ export class GPU {
   }
 
   // RGBA16F is linearly filterable in core WebGL2. Only renderability needs
-  // an extension. The two offscreen passes store depth and derivatives in half floats.
+  // an extension. Half floats retain small per-frame changes to exposure.
   target(width, height) {
     const gl = this.gl;
     const texture = gl.createTexture();
@@ -120,7 +120,7 @@ export class GPU {
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  draw(program, target, values = {}) {
+  draw(program, target, values = {}, mode = this.gl.TRIANGLE_STRIP, count = 4, instances = 1) {
     const gl = this.gl;
     gl.bindVertexArray(this.quad);
     gl.useProgram(program.handle);
@@ -140,13 +140,15 @@ export class GPU {
         case gl.FLOAT: gl.uniform1f(location, value); break;
         case gl.FLOAT_VEC2: gl.uniform2fv(location, value); break;
         case gl.FLOAT_VEC3: gl.uniform3fv(location, value); break;
+        case gl.FLOAT_MAT4: gl.uniformMatrix4fv(location, false, value); break;
         case gl.FLOAT_VEC4: gl.uniform4fv(location, value); break;
         case gl.BOOL:
         case gl.INT: gl.uniform1i(location, value); break;
         default: throw new Error('Unsupported darkroom shader uniform: ' + name);
       }
     }
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (instances === 1) gl.drawArrays(mode, 0, count);
+    else gl.drawArraysInstanced(mode, 0, count, instances);
   }
 
   dispose() {
