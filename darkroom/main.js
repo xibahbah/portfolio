@@ -1,7 +1,8 @@
 import { GPU } from './gpu.js';
 import { Fluid } from './fluid.js';
-import { FLUID, VIEW } from './config.js';
+import { FLUID, PRINT, VIEW } from './config.js';
 
+import { bindTray } from './gestures.js';
 import { Print, paperLayout } from './print.js';
 
 const canvas = document.querySelector('#tray');
@@ -22,7 +23,7 @@ bitmap.close();
 print.setSheet();
 let previous = null;
 let time = 0;
-let pointer = null;
+let flashedAt = -Infinity;
 
 function resize() {
   const dpr = Math.min(devicePixelRatio, VIEW.maxDpr);
@@ -39,20 +40,20 @@ function frame(now) {
   fluid.step(Math.min(elapsed, FLUID.maxTimeStep));
   const layout = paperLayout(canvas.clientWidth, canvas.clientHeight, original.naturalWidth, original.naturalHeight);
   print.develop(fluid.dye.read.texture, Math.min(elapsed, FLUID.maxTimeStep), layout);
-  print.draw(fluid.dye.read.texture, layout, { time });
+  print.draw(fluid.dye.read.texture, layout, { time, flash: Math.exp(-PRINT.flashDecay * (time - flashedAt)) });
   requestAnimationFrame(frame);
 }
 
-canvas.addEventListener('pointermove', event => {
-  if (pointer && (!event.buttons || event.pointerType === 'touch')) {
-    const dx = (event.clientX - pointer.clientX) / canvas.clientWidth;
-    const dy = (pointer.clientY - event.clientY) / canvas.clientHeight;
-    fluid.splat(event.clientX / canvas.clientWidth, 1 - event.clientY / canvas.clientHeight,
-      dx, dy, (event.timeStamp - pointer.timeStamp) / 1000);
-  }
-  pointer = event;
+function flash() {
+  print.flash(paperLayout(canvas.clientWidth, canvas.clientHeight, original.naturalWidth, original.naturalHeight));
+  flashedAt = time;
+}
+bindTray(canvas, document.querySelector('#hold-progress'), {
+  pour: (...args) => fluid.splat(...args), flash, tap: () => {}
 });
-canvas.addEventListener('pointerleave', () => { pointer = null; });
+window.addEventListener('keydown', event => {
+  if (event.key.toLowerCase() === 'f' && !event.repeat) flash();
+});
 window.addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);

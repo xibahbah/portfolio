@@ -38,6 +38,13 @@ const tones = `
   vec3 samplePhoto(sampler2D photo, vec2 p) {
     return texture(photo, vec2(p.x, 1.0 - p.y)).rgb;
   }
+  float printTone(vec3 rgb, float solar) {
+    float L = dot(rgb, vec3(${PRINT.luminance}));
+    float lt = mix(L, 4.0 * L * (1.0 - L) * ${PRINT.solarCurve}, solar);
+    float edge = (L - ${PRINT.mackieCenter}) / ${PRINT.mackieWidth};
+    float mackie = solar * exp(-edge * edge) * ${PRINT.mackieStrength};
+    return clamp(lt + mackie, 0.0, 1.0);
+  }
   float exposure(float tone, float dev, vec2 p) {
     float density = 1.0 - tone;
     float t0 = (1.0 - density) * ${PRINT.thresholdRange}
@@ -62,9 +69,22 @@ const developShader = `
   }
 `;
 
+const flashShader = `
+  uniform sampler2D uPhoto, uState;
+  ${tones}
+  void main() {
+    vec2 state = texture(uState, uv).rg;
+    float tone = printTone(samplePhoto(uPhoto, uv), state.g);
+    float p = exposure(tone, state.r, uv);
+    state.g = min(1.0, state.g + (1.0 - p) * ${PRINT.solarIncrement});
+    state.r = min(1.0, state.r + ${PRINT.flashDevelopment});
+    color = vec4(state, 0, 1);
+  }
+`;
+
 const displayShader = `
   uniform sampler2D uPhoto, uState, uDye;
-  uniform float uTime;
+  uniform float uTime, uFlash;
   uniform vec4 uPaperRect, uPhotoRect;
   ${tones}
   bool inside(vec2 p) {
@@ -83,7 +103,7 @@ const displayShader = `
     if (inside(p)) {
       vec3 rgb = samplePhoto(uPhoto, p + n.xy * ${PRINT.refraction} * wet);
       vec2 state = texture(uState, p).rg;
-      float tone = dot(rgb, vec3(${PRINT.luminance}));
+      float tone = printTone(rgb, state.g);
       paperLum = mix(1.0, tone, exposure(tone, state.r, p));
     }
     vec2 delta = uv - vec2(${PRINT.lightPosition});
@@ -95,7 +115,8 @@ const displayShader = `
     float stain = smoothstep(0.0, ${PRINT.wetLow}, dye) * (1.0 - smoothstep(${PRINT.wetLow}, ${PRINT.edgeEnd}, dye));
     lum *= mix(1.0, ${PRINT.wetBrightness}, wet) * (1.0 - stain * ${PRINT.stainStrength});
     float grain = (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
-    color = vec4(vec3(${PRINT.safelight}) * max(0.0, lum + specular + grain), 1);
+    vec3 dark = vec3(${PRINT.safelight}) * max(0.0, lum + specular + grain);
+    color = vec4(mix(dark, vec3(1), uFlash), 1);
   }
 `;
 
@@ -104,6 +125,7 @@ export class Print {
     this.gpu = gpu;
     this.development = gpu.program(developShader);
     this.display = gpu.program(displayShader);
+    this.solarization = gpu.program(flashShader);
     this.photo = null;
     this.read = this.write = null;
   }
@@ -158,9 +180,14 @@ export class Print {
     [this.read, this.write] = [this.write, this.read];
   }
 
+  flash() {
+    this.gpu.draw(this.solarization, this.write, { uPhoto: this.photo, uState: this.read.texture });
+    [this.read, this.write] = [this.write, this.read];
+  }
+
   draw(dye, layout, options = {}) {
     this.gpu.draw(this.display, null, {
-      uPhoto: this.photo, uState: this.read.texture, uDye: dye, uTime: options.time ?? 0,
+      uPhoto: this.photo, uState: this.read.texture, uDye: dye, uTime: options.time ?? 0, uFlash: options.flash ?? 0,
       uPaperRect: uvRect(layout.paper, layout), uPhotoRect: uvRect(layout.photo, layout)
     });
   }

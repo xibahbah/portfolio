@@ -27,3 +27,8 @@ a, button { font: inherit; color: inherit; }
 .work-info { bottom: var(--bottom); align-items: flex-end; }
 .caption h2 { font-weight: 400; font-size: clamp(16px, 1.45vw, 24px); letter-spacing: .045em; }
 .caption :empty { display: none; }
+#hold-progress {
+  display: block; width: 7rem; height: 1px; margin-bottom: 8px;
+  background: currentColor; transform-origin: left; transform: scaleX(0);
+}
+#hold-progress.filling { transition: transform var(--hold-time) linear; transform: scaleX(1); }

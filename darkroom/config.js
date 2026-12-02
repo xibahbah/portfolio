@@ -27,6 +27,12 @@ export const VIEW = {
   maxPhotoSide: 2048,
   mobileWidth: 700
 };
+export const INPUT = {
+  holdMs: 500,
+  travelPx: 6,
+  tapMs: 250
+};
+
 export const PRINT = {
   stateLongSide: 1024,
   paperHeight: 0.88,
@@ -54,5 +60,12 @@ export const PRINT = {
   edgeEnd: 0.09,
   stainStrength: 0.08,
   grainAmplitude: 0.035,
-  grainRate: 24
+  grainRate: 24,
+  solarCurve: 0.85,
+  mackieCenter: 0.5,
+  mackieWidth: 0.03,
+  mackieStrength: 0.5,
+  solarIncrement: 0.8,
+  flashDevelopment: 0.15,
+  flashDecay: 6
 };
