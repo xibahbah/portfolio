@@ -1,7 +1,7 @@
 import { INPUT } from './config.js';
 
 // Pointer capture keeps a drag attached to the print even over the navigation.
-export function bindTray(surface, tray, { move, leave, open, flash }) {
+export function bindTray(surface, tray, { pick, move, leave, open, flash }) {
   const progress = document.getElementById('hold-progress');
   progress.style.setProperty('--hold-time', INPUT.holdMs + 'ms');
   let press = null, last = null, timer = 0;
@@ -31,26 +31,28 @@ export function bindTray(surface, tray, { move, leave, open, flash }) {
       press.dragged = true;
       stopHold();
       if (press.print) {
-        tray.grab(press.print, press.x, press.y);
+        tray.grab(press.print, press.startPoint.x, press.startPoint.y);
         surface.classList.add('dragging');
       }
     }
-    if (press?.dragged && press.print) tray.drag(x, y);
+    const point = pick(x, y);
+    if (press?.dragged && press.print) tray.drag(point.x, point.y);
     const samePointer = last?.pointerId === event.pointerId;
-    const dx = samePointer ? x - last.clientX : 0;
-    const dy = samePointer ? y - last.clientY : 0;
+    const from = samePointer ? pick(last.clientX, last.clientY) : point;
     const dt = samePointer ? (event.timeStamp - last.timeStamp) / 1000 : 0;
-    move(x, y, dx, dy, dt);
+    move(event, point, from, dt);
     last = event;
   }
 
   surface.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || press) return;
     const {clientX: x, clientY: y} = event;
+    const startPoint = pick(x, y);
+    if (!startPoint.inside) return;
     surface.setPointerCapture(event.pointerId);
-    press = {id: event.pointerId, print: tray.hit(x, y), x, y, start: event.timeStamp, dragged: false, fired: false};
+    press = {id: event.pointerId, print: startPoint.print, startPoint, x, y, start: event.timeStamp, dragged: false, fired: false};
     last = event;
-    move(x, y, 0, 0, 0);
+    move(event, startPoint, startPoint, 0);
     if (!press.print) {
       progress.getBoundingClientRect();
       progress.classList.add('filling');

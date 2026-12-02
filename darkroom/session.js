@@ -1,5 +1,5 @@
 // Only pose and exposure travel between pages. Never serialize the photograph.
-const key = 'keithgong.tray.v1';
+const key = 'keithgong.water.v1';
 
 export function saveTray(tray, pool, introDone) {
   const prints = tray.layers.map(({id, x, y, angle, dev, solar, origin}) =>
@@ -29,7 +29,7 @@ export function restoreTray(tray) {
     }
     return {
       introDone: saved.introDone,
-      pool: { x: saved.pool.x * tray.width / saved.width, y: saved.pool.y * tray.height / saved.height }
+      pool: sameSize ? saved.pool : {x: saved.pool.y, y: saved.pool.x}
     };
   } catch {
     return null;

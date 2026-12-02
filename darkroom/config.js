@@ -1,22 +1,21 @@
-// Grid sizes are independent of the canvas device pixel ratio.
-export const FLUID = Object.freeze({
-  velocityShortSide: 256,
-  dyeLongSide: 1024,
-  vorticity: 20,
-  pressureRetention: 0.8,
-  pressureIterations: 20,
-  velocityDissipation: 0.2,
-  dyeDissipation: 0.35,
-  splatForce: 3600,
-  splatRadius: 0.038,
-  baseDye: 0.2,
-  speedToDye: 0.75,
-  defaultInputInterval: 1 / 60,
-  maxTimeStep: 1 / 30,
-  pourCount: 40,
-  pourRadius: 0.09,
-  pourForceScale: 0.16
-});
+// World units: 3 by 2. The water surface is at z = 0.
+export const CAMERA = {
+  fov: 35, tilt: 58, nearWidth: 0.85,
+  lip: 0.108, floor: -0.072, slope: 0.22, rim: 0.067, corner: 0.115
+};
+
+export const WATER = {
+  floorPixels: 2048, wavePixels: 384,
+  waveSpeed: 0.58, damping: 0.992,
+  refract: 0.13,
+  caustic: 0.055,
+  reflection: 12,
+  glint: 0.32,
+  roughness: 0.025,
+  grain: 0.03,
+  vignette: 0.28,
+  slowFrameMs: 20, slowSeconds: 2
+};
 
 export const VIEW = {
   liftSeconds: 0.6,
@@ -39,17 +38,15 @@ export const SAFELIGHT_PRESET = 'red';
 
 export const SAFELIGHTS = {
   red: {
-    paper: [0.95, 0.80, 0.76],
-    ink: [0.07, 0.02, 0.02],
-    light: [1, 0.30, 0.22],
-    tray: [6 / 255, 1 / 255, 1 / 255],
+    paper: [1.00, 0.86, 0.82],
+    ink: [0.06, 0.02, 0.02],
+    light: [1, 0.34, 0.26],
     ui: 'rgb(255, 90, 70)'
   },
   amber: {
     paper: [0.93, 0.86, 0.72],
     ink: [0.06, 0.04, 0.03],
     light: [1, 0.78, 0.50],
-    tray: [6 / 255, 3 / 255, 1 / 255],
     ui: 'rgb(240, 180, 110)'
   }
 };
@@ -58,10 +55,9 @@ export const PRINT = {
   paperHeight: 0.88,
   maxPaperWidth: 0.94,
   border: 0.05,
-  lightPosition: [0.85, 0.15],
   litBackground: [242 / 255, 241 / 255, 238 / 255],
   poolRadius: 0.24,
-  ambient: 0.30,
+  ambient: 0.60,
   developmentRate: 0.5,
   spread: 1.6,
   thresholdRange: 0.3,
@@ -75,35 +71,24 @@ export const PRINT = {
   mackieStrength: 0.5,
   flashDecay: 6,
   shadowRadius: 0.035,
-  shadowStrength: 0.82,
-  grainAmplitude: 0.035,
-  grainRate: 24,
-  wetLow: 0.02,
-  wetHigh: 0.3,
-  normalStrength: 7,
-  refraction: 0.006,
-  specularPower: 260,
-  specularStrength: 0.82,
-  lightHeight: 0.42,
-  vignette: 0.48,
-  rippleSpeed: 0.58,
-  rippleDecay: 1.7,
-  rippleStrength: 0.64,
-  rippleWidth: 0.07
+  shadowStrength: 0.82
 };
+
 export const PHYSICS = {
-  coverage: 0.40,
-  minSide: 0.12,
-  maxSide: 0.26,
-  maxAngle: 7 * Math.PI / 180,
-  seed: 1014,
-  candidates: 8,
+  width: 3,
+  height: 2,
+  coverage: 0.55,
+  sizes: [1, 0.80, 0.62],
+  maxAngle: 18 * Math.PI / 180,
+  minDepth: 0.15,
+  seed: 276,
+  pileCenters: [[0.22, 0.27], [0.50, 0.44], [0.79, 0.26], [0.27, 0.73], [0.75, 0.72]],
+  pileDeviation: 0.20,
   relaxationSteps: 24,
-  spacing: 0.98,
+  centerClearance: 0.32,
   separationRate: 5,
-  edgePadding: 0.018,
-  headerSpace: 0.10,
-  footerSpace: 0.09,
+  edgePadding: 0.07,
+  wallCushion: 0.04,
   wallRate: 5,
   dragDamping: 2.4,
   angularDamping: 3,

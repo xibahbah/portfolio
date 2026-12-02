@@ -79,7 +79,7 @@ export class GPU {
   }
 
   // RGBA16F is linearly filterable in core WebGL2. Only renderability needs
-  // an extension. Every attachment, including scratch fields, uses half floats.
+  // an extension. The two offscreen passes store depth and derivatives in half floats.
   target(width, height) {
     const gl = this.gl;
     const texture = gl.createTexture();
@@ -111,25 +111,6 @@ export class GPU {
     this.targets.add(target);
     this.clear(target);
     return target;
-  }
-
-  pair(width, height) {
-    const read = this.target(width, height);
-    try {
-      const write = this.target(width, height);
-      return {
-        read, write,
-        swap() {
-          const previous = this.read;
-          this.read = this.write;
-          this.write = previous;
-        },
-        dispose() { read.dispose(); write.dispose(); }
-      };
-    } catch (error) {
-      read.dispose();
-      throw error;
-    }
   }
 
   clear(target) {

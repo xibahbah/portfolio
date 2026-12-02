@@ -1,15 +1,16 @@
 import { GPU } from './gpu.js';
-import { Fluid } from './fluid.js';
+import { Camera } from './camera.js';
+import { Water } from './water.js';
 import { Print } from './print.js';
 import { Tray } from './physics.js';
-import { FLUID, PHYSICS, PRINT, SAFELIGHTS, SAFELIGHT_PRESET, VIEW } from './config.js';
+import { PHYSICS, PRINT, SAFELIGHTS, SAFELIGHT_PRESET, VIEW } from './config.js';
 import { loadPrints, printTitle } from './catalog.js';
 import { bindTray } from './gestures.js';
 import { restoreTray, saveTray } from './session.js';
 import { makeViewer } from './viewer.js';
 
 // The buttons follow the quads, but their keyboard order always follows the galleries.
-function mountPrints(surface, tray, open, focus) {
+function mountPrints(surface, tray, camera, open, focus) {
   const buttons = new Map();
   tray.prints.forEach((print, index) => {
     const button = document.createElement('button');
@@ -30,12 +31,10 @@ function mountPrints(surface, tray, open, focus) {
   });
   return () => {
     tray.layers.forEach((print, z) => {
-      const {x, y, width, height, angle} = print;
+      const [[x,y], [r,t], [l,b]] = camera.corners(print);
       const style = buttons.get(print).style;
-      style.width = width + 'px';
-      style.height = height + 'px';
       style.zIndex = String(z);
-      style.transform = 'translate(' + (x - width / 2) + 'px,' + (y - height / 2) + 'px) rotate(' + angle + 'rad)';
+      style.transform = 'matrix(' + [(r-x)/100, (t-y)/100, (l-x)/100, (b-y)/100, x, y].join(',') + ')';
     });
   };
 }
@@ -48,15 +47,16 @@ export async function startDarkroom() {
   const announcement = document.getElementById('announcement');
   const lightSwitch = /** @type {HTMLAnchorElement} */ (document.getElementById('light-switch'));
   const gpu = new GPU(canvas);
-  const fluid = new Fluid(gpu, canvas.clientWidth, canvas.clientHeight);
+  const camera = new Camera();
+  const water = new Water(gpu, camera);
   const renderer = new Print(gpu);
   document.documentElement.style.setProperty('--ui', SAFELIGHTS[SAFELIGHT_PRESET].ui);
 
   let tray, viewer, alignButtons, cancelPress;
-  let pool = {x: canvas.clientWidth / 2, y: canvas.clientHeight / 2};
+  let pool = {x: 1.5, y: 1}, pointer = {x: 0, y: 0};
   let pointerActive = false, focused = null, shown = null;
   let time = 0, previous = null, request = 0;
-  let intro = null, flashedAt = -Infinity, ripple = null;
+  let intro = null, flashedAt = -Infinity;
 
   function fallback(page = 'photo.html') {
     location.replace(page + location.search);
@@ -74,13 +74,30 @@ export async function startDarkroom() {
     }
   }
 
-  function move(x, y, dx, dy, dt) {
+  function pick(x, y) {
+    return water.pick(tray, x, y);
+  }
+
+  function move(event, point, from, dt) {
     focused = null;
-    pointerActive = true;
+    pointerActive = point.inside;
+    if (!point.inside) return;
+    const {x, y} = point;
+    pointer = {x: event.clientX, y: event.clientY};
     pool = {x, y};
-    if (!dx && !dy) return;
+    if (!from.inside) return;
+    const dx = x - from.x, dy = y - from.y;
+    const distance = Math.hypot(dx, dy);
+    if (!distance) return;
     tray.stir(x, y, dx, dy);
-    fluid.splat(x / tray.width, 1 - y / tray.height, dx / tray.width, -dy / tray.height, dt);
+    const speed = distance / Math.max(dt, 1/240);
+    // Spread rapid swipes along the path. Drop volume scales with distance
+    // so high polling rates do not multiply the force.
+    const count = Math.min(24, Math.ceil(distance / 0.032));
+    const force = Math.min(0.12, 2.4 * distance / count) * Math.min(1, 0.35 + speed);
+    for (let i = 0; i < count; i++) {
+      water.waves.drop(x - dx*i/count, y - dy*i/count, force);
+    }
   }
 
   function flash() {
@@ -93,10 +110,10 @@ export async function startDarkroom() {
   function reset() {
     intro = null;
     pointerActive = false;
-    focused = ripple = null;
+    focused = null;
     flashedAt = -Infinity;
     tray.reset();
-    fluid.clear();
+    water.waves.clear();
     announcement.textContent = 'Fresh prints';
   }
 
@@ -108,15 +125,20 @@ export async function startDarkroom() {
     if (intro !== null) {
       intro = Math.min(PHYSICS.introDuration, intro + elapsed);
       const point = tray.intro(intro);
-      fluid.openingPour(intro / PHYSICS.introDuration, point.x / tray.width, 1 - point.y / tray.height);
+      water.waves.drop(point.x, point.y, Math.min(0.09, elapsed*2.5), 0.09);
       if (!pointerActive && !focused) pool = point;
       if (intro === PHYSICS.introDuration) intro = null;
     }
     if (focused) pool = {x: focused.x, y: focused.y};
     tray.step(elapsed, pointerActive || focused ? pool : null);
-    fluid.step(Math.min(elapsed, FLUID.maxTimeStep));
+    for (const p of tray.layers) {
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed < 0.025) continue;
+      const tail = 0.42 * Math.min(p.width,p.height) / speed;
+      water.waves.drop(p.x - p.vx*tail, p.y - p.vy*tail,
+        speed * Math.min(elapsed, 0.04) * (1.1-p.depth), 0.07);
+    }
     alignButtons();
-    describe(focused || (pointerActive ? tray.hit(pool.x, pool.y) : null));
   }
 
   function frame(now) {
@@ -125,15 +147,28 @@ export async function startDarkroom() {
     const elapsed = previous === null ? 0 : (now - previous) / 1000;
     previous = now;
     time += elapsed;
-    if (tray && !viewer.active) float(elapsed);
+    if (tray && !viewer.active) {
+      water.measure(elapsed);
+      float(elapsed);
+    }
     const scene = {
-      width: canvas.clientWidth, height: canvas.clientHeight, time, pool,
-      flash: Math.exp(-PRINT.flashDecay * (time - flashedAt)),
-      ripple: ripple && {...ripple, age: time - ripple.start},
+      width: camera.width, height: camera.height, trayWidth: camera.w, trayHeight: camera.h,
+      time, pool, flash: Math.exp(-PRINT.flashDecay * (time - flashedAt)),
       lift: 0, light: 0, selectedId: null
     };
-    const layers = viewer?.active ? viewer.draw(elapsed, scene) : tray?.layers || [];
-    renderer.draw(fluid.dye.read.texture, layers, scene);
+    const raised = viewer?.active ? viewer.draw(elapsed, scene) : null;
+    if (scene.lift < 1) {
+      renderer.draw(water.floor, tray?.layers || [], scene);
+      water.waves.update(elapsed, time);
+      if (!raised) {
+        const hover = pointerActive ? pick(pointer.x, pointer.y) : null;
+        describe(focused || hover?.print || null);
+        surface.style.cursor = hover?.print ? 'grab' : '';
+        if (hover?.inside) pool = {x: hover.x, y: hover.y};
+      }
+    }
+    water.draw(scene);
+    if (raised) renderer.drawLifted(raised.print, scene, raised.corners);
     if (viewer?.settled) previous = null;
     else wake();
   }
@@ -147,11 +182,13 @@ export async function startDarkroom() {
     const dpr = Math.min(devicePixelRatio, VIEW.maxDpr);
     canvas.width = Math.max(1, Math.round(width * dpr));
     canvas.height = Math.max(1, Math.round(height * dpr));
-    fluid.resize(width, height);
-    if (tray && (tray.width !== width || tray.height !== height)) {
+    camera.resize(width, height);
+    water.resize();
+    if (tray) {
       cancelPress();
-      pool = {x: pool.x * width / tray.width, y: pool.y * height / tray.height};
-      tray.resize(width, height);
+      pointerActive = false;
+      if (tray.width !== camera.w) pool = {x: pool.y, y: pool.x};
+      tray.resize(camera.w, camera.h);
       viewer.fit();
       alignButtons();
     }
@@ -179,19 +216,22 @@ export async function startDarkroom() {
   resize();
 
   const frames = await loadPrints(renderer);
-  tray = new Tray(frames, canvas.clientWidth, canvas.clientHeight);
+  tray = new Tray(frames, camera.w, camera.h);
   const saved = restoreTray(tray);
   if (saved?.introDone) pool = saved.pool;
   else intro = 0;
   previous = null;
-  viewer = makeViewer(tray, {
+  viewer = makeViewer(tray, camera, {
     wake, fallback,
+    lifted(print) {
+      water.waves.ripple(print, -0.38);
+    },
     landed(print) {
-      ripple = {x: print.x, y: print.y, start: time};
+      water.waves.ripple(print, 0.45);
       alignButtons();
     }
   });
-  alignButtons = mountPrints(surface, tray, viewer.open, print => {
+  alignButtons = mountPrints(surface, tray, camera, viewer.open, print => {
     if (viewer.active) return;
     focused = print;
     pointerActive = false;
@@ -199,7 +239,7 @@ export async function startDarkroom() {
   });
   surface.addEventListener('focusout', () => { focused = null; });
   cancelPress = bindTray(surface, tray, {
-    move, open: viewer.open, flash,
+    pick, move, open: viewer.open, flash,
     leave() { pointerActive = false; }
   });
   window.addEventListener('keydown', event => {
@@ -207,7 +247,7 @@ export async function startDarkroom() {
     switch (event.key.toLowerCase()) {
       case 'f': flash(); break;
       case 'p':
-        fluid.clear();
+        water.waves.clear();
         previous = null;
         intro = 0;
         focused = null;

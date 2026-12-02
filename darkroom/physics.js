@@ -25,89 +25,84 @@ function contact(print, x, y) {
   return {origin, distance};
 }
 
-// A fourth-power distance rounds the corners of each exclusion rectangle.
-function proximity(a, b) {
-  const dx = (a.x - b.x) / (a.width + b.width);
-  const dy = (a.y - b.y) / (a.height + b.height);
-  return 2 * Math.sqrt(Math.hypot(dx * dx, dy * dy));
+// Distance from a print's center to its edge along the given unit vector.
+function reach(p, x, y) {
+  const c = Math.cos(p.angle), s = Math.sin(p.angle);
+  return 0.5 / Math.max(Math.abs(x * c + y * s) / p.width, Math.abs(y * c - x * s) / p.height);
 }
 
 export class Tray {
-  constructor(frames, width, height) {
+  constructor(frames, width = PHYSICS.width, height = PHYSICS.height) {
+    this.width = width;
+    this.height = height;
+    this.radius = Math.min(width, height) * PRINT.poolRadius;
     const random = randomSource(PHYSICS.seed);
     this.prints = frames.map(frame => ({
       ...frame, dev: 0, solar: 0, origin: [0.5, 0.5], x: 0, y: 0, vx: 0, vy: 0,
       angle: (2 * random() - 1) * PHYSICS.maxAngle, spin: 0, phase: 2 * Math.PI * random()
     }));
     this.layers = [...this.prints];
+    this.orderDepths();
     this.held = null;
     this.time = 0;
-    this.size(width, height);
+    this.size();
     this.scatter(random);
     this.relax();
     this.wave = null;
   }
 
-  size(width, height) {
-    this.width = width;
-    this.height = height;
-    this.radius = height * PRINT.poolRadius;
+  size() {
     let area = 0;
-    for (const p of this.prints) {
+    this.prints.forEach((p, i) => {
+      const size = PHYSICS.sizes[i % PHYSICS.sizes.length];
       const aspect = paperAspect(p.aspect);
-      p.width = Math.min(aspect, 1);
-      p.height = Math.min(1 / aspect, 1);
+      p.width = size * Math.min(aspect, 1);
+      p.height = size * Math.min(1 / aspect, 1);
       area += p.width * p.height;
-    }
-    const ideal = Math.sqrt(PHYSICS.coverage * width * height / area);
-    const side = clamp(ideal, height * PHYSICS.minSide, height * PHYSICS.maxSide);
+    });
+    const side = Math.sqrt(PHYSICS.coverage * this.width * this.height / area);
     for (const p of this.prints) {
       p.width *= side;
       p.height *= side;
+      p.bound = Math.hypot(p.width, p.height) / 2;
     }
   }
 
   scatter(random) {
-    const placed = [];
-    const usableHeight = this.height * (1 - PHYSICS.headerSpace - PHYSICS.footerSpace);
-    for (const p of this.prints) {
-      let best = -1, x, y;
-      for (let i = 0; i < PHYSICS.candidates; i++) {
-        p.x = random() * (this.width - p.width) + p.width / 2;
-        p.y = random() * (usableHeight - p.height) + p.height / 2 + this.height * PHYSICS.headerSpace;
-        this.walls(p, 1);
-        const gap = Math.min(...placed.map(other => proximity(p, other)));
-        if (gap > best) {
-          best = gap;
-          x = p.x;
-          y = p.y;
-        }
-      }
-      p.x = x;
-      p.y = y;
-      placed.push(p);
-    }
+    const piles = PHYSICS.pileCenters;
+    this.prints.forEach((p, i) => {
+      const [x, y] = piles[i % piles.length];
+      // Box-Muller sampling gives an isotropic Gaussian offset in tray space.
+      const r = PHYSICS.pileDeviation * Math.sqrt(-2 * Math.log(1 - random()));
+      const angle = 2 * Math.PI * random();
+      p.x = x * PHYSICS.width + r * Math.cos(angle);
+      p.y = y * PHYSICS.height + r * Math.sin(angle);
+      if (this.height > this.width) [p.x, p.y] = [p.y, p.x];
+      this.walls(p, 1);
+    });
   }
 
+  // Portrait views transpose the same tray. Keep the print orientation and area.
   resize(width, height) {
-    for (const p of this.prints) {
-      p.x *= width / this.width;
-      p.y *= height / this.height;
-    }
+    if (this.width === width && this.height === height) return;
     this.release();
-    this.size(width, height);
+    this.width = width;
+    this.height = height;
+    this.radius = Math.min(width, height) * PRINT.poolRadius;
+    for (const p of this.prints) {
+      [p.x, p.y] = [p.y, p.x];
+      [p.vx, p.vy] = [p.vy, p.vx];
+    }
     this.relax();
   }
 
   walls(p, strength) {
     const c = Math.abs(Math.cos(p.angle)), s = Math.abs(Math.sin(p.angle));
-    const x = (p.width * c + p.height * s) / 2;
-    const y = (p.height * c + p.width * s) / 2;
-    const edge = Math.min(this.width, this.height) * PHYSICS.edgePadding;
-    const top = this.height * PHYSICS.headerSpace;
-    const bottom = this.height * PHYSICS.footerSpace;
+    const x = (p.width * c + p.height * s) / 2 + PHYSICS.edgePadding;
+    const y = (p.height * c + p.width * s) / 2 + PHYSICS.edgePadding;
+    const edge = PHYSICS.wallCushion;
     p.x += strength * (clamp(p.x, x + edge, this.width - x - edge) - p.x);
-    p.y += strength * (clamp(p.y, y + top, this.height - y - bottom) - p.y);
+    p.y += strength * (clamp(p.y, y + edge, this.height - y - edge) - p.y);
     p.x = clamp(p.x, x, this.width - x);
     p.y = clamp(p.y, y, this.height - y);
   }
@@ -117,11 +112,16 @@ export class Tray {
       const a = this.prints[i];
       for (let j = 0; j < i; j++) {
         const b = this.prints[j];
-        const gap = proximity(a, b);
-        if (gap >= PHYSICS.spacing) continue;
-        const shift = (PHYSICS.spacing - gap) * strength / 2;
-        const dx = gap ? (a.x - b.x) * shift / gap : shift * a.width;
-        const dy = gap ? (a.y - b.y) * shift / gap : 0;
+        const gap = Math.hypot(a.x - b.x, a.y - b.y);
+        if (gap >= a.bound + b.bound) continue;
+        const x = gap ? (a.x - b.x) / gap : 1;
+        const y = gap ? (a.y - b.y) / gap : 0;
+        const r = reach(a, x, y), s = reach(b, x, y);
+        // Edges can overlap. Keep both centers clear regardless of draw order.
+        const target = Math.max(r, s) + PHYSICS.centerClearance * Math.min(r, s);
+        if (gap >= target) continue;
+        const shift = (target - gap) * strength / 2;
+        const dx = x * shift, dy = y * shift;
         if (a !== this.held) { a.x += dx; a.y += dy; }
         if (b !== this.held) { b.x -= dx; b.y -= dy; }
       }
@@ -146,6 +146,14 @@ export class Tray {
   raise(print) {
     this.layers.splice(this.layers.indexOf(print), 1);
     this.layers.push(print);
+    this.orderDepths();
+  }
+
+  orderDepths() {
+    const last = this.layers.length - 1;
+    this.layers.forEach((p, i) => {
+      p.depth = PHYSICS.minDepth + (1 - PHYSICS.minDepth) * (last - i) / Math.max(1, last);
+    });
   }
 
   grab(print, x, y) {
@@ -167,7 +175,7 @@ export class Tray {
   release() { this.held = null; }
 
   stir(x, y, dx, dy) {
-    const maxSpeed = this.height * PHYSICS.maxSpeed;
+    const maxSpeed = Math.min(this.width, this.height) * PHYSICS.maxSpeed;
     for (const p of this.prints) {
       if (p === this.held) continue;
       const rx = x - p.x, ry = y - p.y;
@@ -182,7 +190,7 @@ export class Tray {
     this.time += dt;
     const damping = Math.exp(-PHYSICS.dragDamping * dt);
     const angular = Math.exp(-PHYSICS.angularDamping * dt);
-    const speed = this.height * PHYSICS.driftSpeed;
+    const speed = Math.min(this.width, this.height) * PHYSICS.driftSpeed;
     for (const p of this.prints) {
       if (p === this.held) continue;
       const phase = this.time * PHYSICS.driftRate + p.phase;

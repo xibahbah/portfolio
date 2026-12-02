@@ -6,7 +6,7 @@ function smooth(t) {
   return t * t * (3 - 2 * t);
 }
 
-export function makeViewer(tray, { wake, landed, fallback }) {
+export function makeViewer(tray, camera, { wake, lifted, landed, fallback }) {
   const dialog = document.querySelector('dialog');
   const caption = document.getElementById('view-caption');
   let selected = null, loading = null, original = null, layout = null;
@@ -15,7 +15,7 @@ export function makeViewer(tray, { wake, landed, fallback }) {
 
   function fit() {
     if (!selected) return;
-    const {width, height} = tray;
+    const {width, height} = camera;
     const reserved = Math.max(caption.offsetHeight, document.getElementById('close-view').offsetHeight);
     const space = Math.min(height, Math.max(1, (height - 2 * reserved) / PRINT.paperHeight));
     const aspect = original ? original.naturalWidth / original.naturalHeight : selected.aspect;
@@ -40,6 +40,7 @@ export function makeViewer(tray, { wake, landed, fallback }) {
     print.dev = 1;
     tray.raise(print);
     if (!dialog.open) {
+      lifted(print);
       pressX = null;
       swiped = false;
       document.body.classList.add('viewing');
@@ -98,15 +99,15 @@ export function makeViewer(tray, { wake, landed, fallback }) {
       landed(selected);
       selected = null;
       closing = false;
-      return tray.layers;
+      scene.selectedId = null;
+      return null;
     }
-    const lerp = (from, to) => from + (to - from) * scene.lift;
-    return tray.layers.map(print => print !== selected ? print : {
-      ...selected,
-      x: lerp(selected.x, scene.width / 2), y: lerp(selected.y, scene.height / 2),
-      width: lerp(selected.width, layout.paper.width), height: lerp(selected.height, layout.paper.height),
-      angle: lerp(selected.angle, 0)
+    const corners = camera.corners(selected).map(([x,y], i) => {
+      const tx = scene.width / 2 + ((i & 1) - 0.5) * layout.paper.width;
+      const ty = scene.height / 2 + ((i >> 1) - 0.5) * layout.paper.height;
+      return [x + (tx - x) * scene.lift, y + (ty - y) * scene.lift];
     });
+    return {print: selected, corners};
   }
 
   function navigate(direction) {

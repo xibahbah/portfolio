@@ -1,4 +1,4 @@
-import { PRINT, SAFELIGHTS, SAFELIGHT_PRESET } from './config.js';
+import { PHYSICS, PRINT, SAFELIGHTS, SAFELIGHT_PRESET } from './config.js';
 
 const lamp = SAFELIGHTS[SAFELIGHT_PRESET];
 const inset = 2 * PRINT.border;
@@ -24,106 +24,81 @@ export function paperLayout(width, height, photoWidth, photoHeight) {
   };
 }
 
-const surface = `
-  uniform highp sampler2D uDye;
-  uniform vec2 uViewport, uPool;
-  uniform float uTime, uFlash, uLift, uLight;
+const floorShader = `
+  uniform vec2 uTray;
+  void main() {
+    // The pressed ribs stay on the same physical axis in both camera poses.
+    vec2 p = uTray.x > uTray.y ? uv : vec2(uv.y, 1.0 - uv.x);
+    float phase = (p.x - 0.5) * (6.283185 / 0.06);
+    float crest = 0.5 + 0.5 * cos(phase);
+    float ends = 1.0 - smoothstep(0.41, 0.455, abs(p.y - 0.5));
+    float ribs = ends * crest * (0.29 * crest - 0.58 * sin(phase));
+    color = vec4(vec3(0.10, 0.02, 0.015) * (1.0 + ribs), 1);
+  }
+`;
+
+// UV (0,0) in the intermediate target is the far left corner of the tray.
+// The height-to-screen projection happens later, in the liquid pass.
+const printVertex = `#version 300 es
+  out vec2 uv, local;
+  uniform vec2 uTray, uSize, uCenter, uRotation;
+  uniform float uPad;
+  void main() {
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5;
+    local = corner * (uSize + 2.0 * uPad);
+    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
+    uv = (uCenter + rotation * local) / uTray;
+    gl_Position = vec4(uv * 2.0 - 1.0, 0, 1);
+  }
+`;
+
+const shadowShader = `
+  in vec2 local;
+  uniform vec2 uSize, uLampDir;
+  uniform float uRadius, uOpacity;
+  void main() {
+    vec2 offset = local + uLampDir * uRadius;
+    float d = length(max(abs(offset) - 0.5 * uSize, 0.0)) / uRadius;
+    color = vec4(0, 0, 0, uOpacity * ${PRINT.shadowStrength} * exp(-d*d));
+  }
+`;
+
+// The lifted corners are already in screen pixels. Recover the projective
+// weights so a slanted photo stays continuous across the quad's diagonal.
+const liftedVertex = `#version 300 es
+  out vec2 uv, local;
+  uniform vec4 uTop, uBottom;
+  uniform vec2 uViewport, uSize, uTray, uCenter, uRotation;
+  float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
+  void main() {
+    vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    vec2 a = uBottom.zw - uTop.zw;
+    vec2 b = uBottom.zw - uBottom.xy;
+    vec2 c = uTop.zw + uBottom.xy - uTop.xy - uBottom.zw;
+    vec2 weights = vec2(cross2(c, b), cross2(a, c)) / cross2(a, b);
+    float w = 1.0 + dot(q, weights);
+    vec4 row = mix(uTop, uBottom, q.y);
+    vec2 screen = mix(row.xy, row.zw, q.x) / uViewport;
+    gl_Position = vec4((screen - 0.5) * vec2(2, -2) * w, 0, w);
+
+    local = (q - 0.5) * uSize;
+    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
+    uv = (uCenter + rotation * local) / uTray;
+  }
+`;
+
+const printShader = `
+  in vec2 local;
+  uniform sampler2D uPhoto;
+  uniform vec2 uSize, uTray, uPool, uLampDir, uOrigin;
+  uniform float uDev, uSolar, uOpacity, uDepth, uLift, uLight;
   const vec3 lamp = vec3(${lamp.light});
 
-  // Only the fluid and screen UVs use a bottom-left origin.
-  vec2 screenPixels() {
-    return vec2(uv.x, 1.0 - uv.y) * uViewport;
-  }
-  float pool() {
-    return 1.0 - smoothstep(0.0, uViewport.y * ${PRINT.poolRadius}, distance(screenPixels(), uPool));
-  }
-  vec2 dyeSlope() {
-    vec2 texel = 1.0 / vec2(textureSize(uDye, 0));
-    float dx = texture(uDye, uv + vec2(texel.x, 0)).r - texture(uDye, uv - vec2(texel.x, 0)).r;
-    float dy = texture(uDye, uv + vec2(0, texel.y)).r - texture(uDye, uv - vec2(0, texel.y)).r;
-    return -vec2(dx, dy) * float(${PRINT.normalStrength});
-  }
   float hash(vec2 p) {
     vec3 h = fract(vec3(p.xyx) * 0.1031);
     h += dot(h, h.yzx + 33.33);
     return fract((h.x + h.y) * h.z);
   }
-  float grain() {
-    return (hash(gl_FragCoord.xy + floor(uTime * float(${PRINT.grainRate}))) - 0.5) * ${PRINT.grainAmplitude};
-  }
-`;
-
-const trayShader = `
-  ${surface}
-  uniform vec3 uRipple;
-
-  // Capillary waves share a distorted domain. Broad waves bend the shorter
-  // crests so the reflected lamp breaks into moving glints even at rest.
-  vec2 waves(vec2 p, float dye) {
-    vec2 bend = sin(vec2(dot(p, vec2(9, 7)), dot(p, vec2(-8, 13))) + uTime * vec2(0.36, -0.57));
-    p += bend * 0.026 + vec2(dye * 0.04);
-    vec4 phase = p.x * vec4(24, -38, 67, 35) + p.y * vec4(19, 53, 37, -146);
-    vec4 wave = cos(phase + vec4(0.78, -1.06, 1.34, 1.83) * uTime);
-    return vec2(dot(wave, vec4(0.105, -0.06, 0.052, 0.016)),
-                dot(wave, vec4(0.09, 0.108, 0.035, -0.074))) + 0.035 * bend;
-  }
-
-  float ring(vec2 delta) {
-    float age = uRipple.z;
-    if (age < 0.0) return 0.0;
-    float r = (length(delta) - age * ${PRINT.rippleSpeed}) / ${PRINT.rippleWidth};
-    return cos(r * 8.0) * exp(-r*r - age * ${PRINT.rippleDecay}) * ${PRINT.rippleStrength};
-  }
-
-  void main() {
-    vec2 p = uv * uViewport / uViewport.y;
-    vec2 delta = (screenPixels() - uRipple.xy) / uViewport.y;
-    delta.y = -delta.y;
-    float drop = ring(delta);
-    float dye = texture(uDye, uv).r;
-    vec2 stirred = dyeSlope();
-    vec2 slope = waves(p, dye) + stirred + drop * delta / max(length(delta), 0.0001);
-    vec3 n = normalize(vec3(slope, 1));
-
-    vec2 toLamp = (vec2(${PRINT.lightPosition}) - uv) * uViewport / uViewport.y;
-    vec3 L = normalize(vec3(toLamp, ${PRINT.lightHeight}));
-    vec3 H = normalize(L + vec3(0, 0, 1));
-    float facing = max(dot(n, H), 0.0);
-    float glint = pow(facing, float(${PRINT.specularPower})) * ${PRINT.specularStrength};
-    float sheen = pow(facing, 22.0) * 0.09;
-    float ridge = min(1.0, length(stirred) + abs(drop)) * max(dot(n, L), 0.0);
-    float reflection = glint + sheen + ridge * 0.28;
-    float spot = pool();
-    vec3 water = vec3(${lamp.tray}) + lamp * (reflection * (1.0 + 0.18 * spot) + 0.042 * spot);
-    water += lamp * grain() * (0.22 + reflection);
-    water *= 1.0 - ${PRINT.vignette} * smoothstep(0.35, 0.72, length(uv - 0.5));
-    water = mix(water, vec3(1), uFlash) * (1.0 - uLift);
-    color = vec4(mix(water, vec3(${PRINT.litBackground}), uLight), 1);
-  }
-`;
-
-// Extend the quad slightly beyond the paper to draw its shadow in stack order.
-const printVertex = `#version 300 es
-  out vec2 uv, local;
-  uniform vec2 uViewport, uSize, uCenter, uRotation;
-  uniform float uShadow;
-  void main() {
-    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5;
-    local = corner * (uSize + 6.0 * uShadow);
-    mat2 rotation = mat2(uRotation, -uRotation.y, uRotation.x);
-    vec2 screen = (uCenter + rotation * local) / uViewport;
-    uv = vec2(screen.x, 1.0 - screen.y);
-    gl_Position = vec4(uv * 2.0 - 1.0, 0, 1);
-  }
-`;
-
-const printShader = `
-  ${surface}
-  in vec2 local;
-  uniform sampler2D uPhoto;
-  uniform vec2 uSize, uRotation, uOrigin;
-  uniform float uDev, uSolar, uOpacity, uShadow;
-
   float noise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = smoothstep(vec2(0), vec2(1), fract(p));
@@ -147,40 +122,60 @@ const printShader = `
   }
 
   void main() {
-    vec2 halfSize = 0.5 * uSize;
-    float border = min(uSize.x, uSize.y) * ${PRINT.border};
-    vec2 edge = halfSize - abs(local);
+    float shortSide = min(uSize.x, uSize.y);
+    float border = shortSide * ${PRINT.border};
+    vec2 edge = 0.5 * uSize - abs(local);
     float d = min(edge.x, edge.y);
-    float aa = 0.5 * fwidth(local.x);
+    float aa = 0.5 * max(fwidth(local.x), fwidth(local.y));
     float mask = smoothstep(-aa, aa, d);
     float printed = smoothstep(border - aa, border + aa, d);
 
-    mat2 inverseRotation = mat2(uRotation.x, -uRotation.y, uRotation.y, uRotation.x);
-    float wet = smoothstep(${PRINT.wetLow}, ${PRINT.wetHigh}, texture(uDye, uv).r);
-    vec3 n = normalize(vec3(dyeSlope(), 1));
+    // ImageBitmap's first row and the top of the inner rectangle both have v=0.
+    vec2 paperUV = local / uSize + 0.5;
     vec2 photoUV = local / (uSize - 2.0 * border) + 0.5;
-    vec2 offset = inverseRotation * vec2(n.x, -n.y) * ${PRINT.refraction} * wet * (1.0 - uLift);
-    vec3 rgb = texture(uPhoto, photoUV + offset).rgb;
+    vec3 rgb = texture(uPhoto, photoUV).rgb;
     float tone = printTone(rgb);
-    float p = exposure(tone, local / uSize + 0.5);
-    float paperLum = mix(1.0, tone, printed * p);
-    float amount = mix(${PRINT.ambient}, 1.0, mix(pool(), 1.0, uLift));
+    float paperLum = mix(1.0, tone, printed * exposure(tone, paperUV));
     vec3 paper = mix(vec3(${lamp.ink}), vec3(${lamp.paper}), paperLum);
-    vec3 dark = (paper + grain()) * lamp * amount;
-    vec3 lit = mix(vec3(1), rgb, printed);
-    vec3 face = mix(mix(dark, vec3(1), uFlash), lit, uLight);
 
-    vec2 shadowOffset = inverseRotation * ((uv - vec2(${PRINT.lightPosition})) * vec2(1, -1));
-    float outer = length(max(abs(local - shadowOffset * uShadow) - halfSize, 0.0)) / uShadow;
-    float shadow = exp(-outer * outer) * ${PRINT.shadowStrength} * (1.0 - uLight) * (1.0 - uFlash);
-    color = vec4(face * mask, mask + shadow * (1.0 - mask)) * uOpacity;
+    // Anchor the fiber and curl to the paper.
+    float fiber = (noise(local / shortSide * vec2(98, 190)) - 0.5) * 0.04;
+    float curl = 0.06 * smoothstep(0.31, 0.5, abs(paperUV.x - 0.5));
+    vec2 facing = max(vec2(0), sign(local) * uLampDir);
+    float rim = (edge.x < edge.y ? facing.x : facing.y)
+      * (1.0 - smoothstep(0.0, max(2.0 * aa, 0.014 * shortSide), d));
+    paper *= 1.0 + fiber - curl + 0.28 * rim;
+
+    float radius = min(uTray.x, uTray.y) * ${PRINT.poolRadius};
+    float spot = 1.0 - smoothstep(0.0, radius, distance(uv * uTray, uPool));
+    float amount = mix(${PRINT.ambient}, 1.0, mix(spot, 1.0, uLift));
+    vec3 tint = vec3(0.045, 0.006, 0.004);
+    vec3 dark = mix(paper * lamp * amount, tint, uDepth * 0.35 * (1.0 - uLift));
+    vec3 lit = mix(vec3(1), rgb, printed);
+    color = vec4(mix(dark, lit, uLight), mask * uOpacity);
   }
 `;
+
+function uniforms(print, scene) {
+  const {x, y, width, height, angle, depth, dev, solar, origin, opacity = 1} = print;
+  const {pool, trayWidth = PHYSICS.width, trayHeight = PHYSICS.height} = scene;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const dx = trayWidth * (1.9 / 3) - x, dy = -y;
+  const distance = Math.hypot(dx, dy) || 1;
+  return {
+    uTray: [trayWidth, trayHeight], uCenter: [x, y], uSize: [width, height],
+    uRotation: [cos, sin], uPool: [pool.x, pool.y],
+    uLampDir: [(dx * cos + dy * sin) / distance, (dy * cos - dx * sin) / distance],
+    uOrigin: origin || [0.5, 0.5], uDev: dev, uSolar: solar, uDepth: depth, uOpacity: opacity
+  };
+}
 
 export class Print {
   constructor(gpu) {
     this.gpu = gpu;
-    this.tray = gpu.program(trayShader);
+    this.floor = gpu.program(floorShader);
+    this.shadow = gpu.program(shadowShader, printVertex);
+    this.lifted = gpu.program(printShader, liftedVertex);
     this.display = gpu.program(printShader, printVertex);
     this.photos = new Map();
   }
@@ -201,38 +196,45 @@ export class Print {
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the print.');
   }
 
-  draw(dye, prints, {width, height, pool, time, flash, ripple, lift, selectedId, light}) {
-    const gl = this.gpu.gl;
-    const shared = {
-      uViewport: [width, height], uPool: [pool.x, pool.y],
-      uTime: time, uFlash: flash, uDye: dye, uLift: lift, uLight: light
-    };
-    this.gpu.draw(this.tray, null, {
-      ...shared, uRipple: ripple ? [ripple.x, ripple.y, ripple.age] : [0, 0, -1]
-    });
+  draw(target, prints, scene) {
+    const {gpu} = this;
+    const gl = gpu.gl;
+    const {trayWidth = PHYSICS.width, trayHeight = PHYSICS.height} = scene;
+    const texel = Math.max(trayWidth / target.width, trayHeight / target.height);
+    gpu.draw(this.floor, target, {uTray: [trayWidth, trayHeight]});
 
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    let selected;
     for (const print of prints) {
-      if (print.id === selectedId) selected = print;
-      else if (lift < 1) this.drawPrint(print, shared, false);
+      if (print.id === scene.selectedId) continue;
+      const texture = this.photos.get(print.id);
+      if (!texture) continue;
+      const pose = uniforms(print, scene);
+      const radius = PRINT.shadowRadius * (0.2 + 0.6 * (1 - print.depth));
+      // Each shadow falls on all deeper prints and the floor. Leave depth intact.
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      gpu.draw(this.shadow, target, {...pose, uPad: 4 * radius, uRadius: radius});
+
+      // Source alpha is edge coverage. The constant alpha makes the stored
+      // value mix(background depth, print depth, coverage) even at the edges.
+      gl.blendColor(0, 0, 0, print.depth);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gpu.draw(this.display, target, {...pose, uPad: texel, uPhoto: texture, uLift: 0, uLight: 0});
     }
-    if (selected) this.drawPrint(selected, shared, true);
     gl.disable(gl.BLEND);
   }
 
-  drawPrint(print, shared, selected) {
+  drawLifted(print, scene, corners) {
     const texture = this.photos.get(print.id);
     if (!texture) return;
-    const {x, y, width, height, angle, dev, solar, origin, opacity = 1} = print;
-    this.gpu.draw(this.display, null, {
-      ...shared, uPhoto: texture, uSize: [width, height], uCenter: [x, y],
-      uRotation: [Math.cos(angle), Math.sin(angle)], uOrigin: origin || [0.5, 0.5],
-      uDev: dev, uSolar: solar, uShadow: Math.min(width, height) * PRINT.shadowRadius,
-      uOpacity: selected ? opacity : (1 - shared.uLift) * opacity,
-      uLift: selected ? shared.uLift : 0, uLight: selected ? shared.uLight : 0
+    const {gl} = this.gpu;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    this.gpu.draw(this.lifted, null, {
+      ...uniforms(print, scene), uPhoto: texture,
+      uViewport: [scene.width, scene.height], uDev: 1, uLift: scene.lift, uLight: scene.light,
+      uTop: [...corners[0], ...corners[1]], uBottom: [...corners[2], ...corners[3]]
     });
+    gl.disable(gl.BLEND);
   }
 
   dispose() {
