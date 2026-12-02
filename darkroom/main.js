@@ -19,8 +19,11 @@ export async function startDarkroom() {
   const caption = document.querySelector('#series-name');
   const credits = document.querySelector('#credits');
   const counter = document.querySelector('#counter');
+  const hint = document.querySelector('#hint');
+  const darkHint = hint.textContent;
   const announcement = document.querySelector('#announcement');
-  let wanted = getPhotoSeries(), wantedIndex = 0, generation = 0;
+  let wanted = getPhotoSeries(), wantedIndex = 0;
+  let loading = null;
   let current = null;
   let checkpointed = false;
   const selectionKey = 'keith-darkroom-selection';
@@ -39,6 +42,7 @@ export async function startDarkroom() {
     canvas.setAttribute('aria-pressed', String(lit));
     original.hidden = true;
     document.body.classList.toggle('lights-on', lit);
+    hint.textContent = lit ? 'click or Esc = safelight' : darkHint;
     wake();
   }
 
@@ -64,15 +68,17 @@ export async function startDarkroom() {
   async function show(series, index, fromStrip = false) {
     wanted = series;
     wantedIndex = index;
-    const token = ++generation;
+    loading?.abort();
+    loading = new AbortController();
+    const { signal } = loading;
     const item = series.images[index];
     try {
-      const {bitmap, original: nextImage} = await loadPhoto(item, VIEW.maxPhotoSide);
+      const {bitmap, original: nextImage} = await loadPhoto(item, VIEW.maxPhotoSide, signal);
       let stored = null;
       try {
-        if (token !== generation) return;
+        if (signal.aborted) return;
         if (!cache.has(item.id) && current?.item.id !== item.id) stored = await session.load(item.id);
-        if (token !== generation) {
+        if (signal.aborted) {
           print.dropSheet(stored);
           return;
         }
@@ -97,6 +103,7 @@ export async function startDarkroom() {
       current = { series, index, item };
       checkpointed = false;
       try { sessionStorage.setItem(selectionKey, JSON.stringify([series.id, index])); } catch { /* Optional. */ }
+      cancelPress();
       fluid.clear();
       flashedAt = -Infinity;
       insertedAt = first ? -Infinity : time;
@@ -106,6 +113,7 @@ export async function startDarkroom() {
         lit = false;
         canvas.setAttribute('aria-pressed', 'false');
         document.body.classList.remove('lights-on');
+        hint.textContent = darkHint;
       }
       original?.remove();
       original = nextImage;
@@ -121,7 +129,7 @@ export async function startDarkroom() {
       strip.highlight(series.id);
       wake();
     } catch {
-      if (token === generation) location.replace(series.page + location.search);
+      if (!signal.aborted) location.replace(series.page + location.search);
     }
   }
 
@@ -181,6 +189,10 @@ export async function startDarkroom() {
       if (current && !lit && !light) fluid.splat(x, y, dx, dy, dt);
     },
     flash, tap: toggleLight
+  });
+  canvas.addEventListener('click', event => {
+    // Assistive technology can activate the tray without a pointer sequence.
+    if (event.detail === 0) toggleLight();
   });
   document.querySelector('#prev').addEventListener('click', () => navigate(-1));
   document.querySelector('#next').addEventListener('click', () => navigate(1));

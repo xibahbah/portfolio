@@ -1,4 +1,5 @@
 import '../gallery-data.js';
+import { PRINT } from './config.js';
 
 const source = globalThis.portfolioGallery;
 const root = new URL('../', import.meta.url);
@@ -19,7 +20,7 @@ export function getPhotoSeries() {
   return photoSeries;
 }
 
-async function readEditorial(project) {
+function readEditorial(project, page, url) {
   const credits = [project.meta];
   if (project.models.length) credits.push('Model · ' + project.models.join(', '));
   if (project.makeup.length) credits.push('MUA · ' + project.makeup.join(', '));
@@ -33,10 +34,7 @@ async function readEditorial(project) {
 
   // Keep the gallery link reachable if its image manifest is unavailable.
   try {
-    const url = new URL(project.imagesUrl, root);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error('Could not load ' + url.pathname);
-    const entries = await response.json();
+    const entries = JSON.parse(page.getElementById(project.imagesElement).textContent);
     series.images = entries.map((entry, index) => {
       const item = typeof entry === 'string' ? {src: entry} : entry;
       const src = new URL(item.src, url).href;
@@ -54,11 +52,17 @@ async function readEditorial(project) {
 }
 
 export async function getCatalog() {
-  const editorials = await Promise.all(source.editorials.map(readEditorial));
-  return [photoSeries, ...editorials];
+  // The existing gallery carries its original photographs in inert JSON.
+  const url = new URL('editorial.html', root);
+  let page = null;
+  try {
+    const response = await fetch(url);
+    if (response.ok) page = new DOMParser().parseFromString(await response.text(), 'text/html');
+  } catch { /* The series keeps its original gallery link when unavailable. */ }
+  return [photoSeries, ...source.editorials.map(project => readEditorial(project, page, url))];
 }
 
-function openImage(src, alt, priority) {
+function openImage(src, alt, priority, signal = null) {
   const url = new URL(src, root);
   const image = new Image();
   if (url.protocol !== 'data:' && url.origin !== location.origin) {
@@ -68,16 +72,19 @@ function openImage(src, alt, priority) {
   image.decoding = 'async';
   image.fetchPriority = priority;
   return new Promise((resolve, reject) => {
-    image.onload = () => {
-      image.onload = null;
-      image.onerror = null;
-      resolve(image);
-    };
-    image.onerror = () => {
-      image.onload = null;
-      image.onerror = null;
-      reject(new Error('The gallery image could not be opened.'));
-    };
+    function finish() {
+      image.onload = image.onerror = null;
+      signal?.removeEventListener('abort', abort);
+    }
+    function abort() {
+      finish();
+      image.removeAttribute('src');
+      reject(new DOMException('Another sheet was selected.', 'AbortError'));
+    }
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, {once: true});
+    image.onload = () => { finish(); resolve(image); };
+    image.onerror = () => { finish(); reject(new Error('The gallery image could not be opened.')); };
     image.src = url.href;
   });
 }
@@ -91,8 +98,8 @@ function fit(width, height, longSide) {
 }
 
 // The caller owns bitmap.close() after upload. The unchanged original is ready for the lit view.
-export async function loadPhoto(photo, maxSide) {
-  const original = await openImage(photo.src, photo.alt, 'high');
+export async function loadPhoto(photo, maxSide, signal = null) {
+  const original = await openImage(photo.src, photo.alt, 'high', signal);
   const {width, height} = fit(original.naturalWidth, original.naturalHeight, maxSide);
   const bitmap = await createImageBitmap(original, {
     resizeWidth: width, resizeHeight: height, resizeQuality: 'high'
@@ -112,9 +119,10 @@ async function meanOfImage(photo, sampleSize, ctx) {
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(original, 0, 0, width, height);
   const pixels = ctx.getImageData(0, 0, width, height).data;
+  const [red, green, blue] = PRINT.luminance;
   let sum = 0;
   for (let i = 0; i < pixels.length; i += 4) {
-    sum += pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722;
+    sum += pixels[i] * red + pixels[i + 1] * green + pixels[i + 2] * blue;
   }
   return sum / (width * height);
 }
@@ -134,7 +142,8 @@ async function seriesMean(series, sampleSize, ctx) {
 }
 
 export async function rankZones(series, sampleSize, zoneCount) {
-  const canvas = document.createElement('canvas');
+  const canvas = typeof OffscreenCanvas === 'function' ?
+    new OffscreenCanvas(sampleSize, sampleSize) : document.createElement('canvas');
   canvas.width = canvas.height = sampleSize;
   const ctx = canvas.getContext('2d', {willReadFrequently: true});
   const ranked = [];

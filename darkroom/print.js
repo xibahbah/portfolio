@@ -46,6 +46,7 @@ const tones = `
     return clamp(lt + mackie, 0.0, 1.0);
   }
   float exposure(float tone, float dev, vec2 p) {
+    if (dev <= 0.0) return 0.0;
     float density = 1.0 - tone;
     float t0 = (1.0 - density) * ${PRINT.thresholdRange}
       + (noise(p * float(${PRINT.noiseFrequency})) - 0.5) * ${PRINT.noiseAmplitude};

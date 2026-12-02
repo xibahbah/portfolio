@@ -31,6 +31,6 @@ globalThis.portfolioGallery = {
     meta: 'September Issue · 2025',
     models: ['Alexandra Dologa', 'Sher Liza', 'Masha Koust', 'Xiaoyu Cao'],
     makeup: ['Hui Shen', 'Pai Peng'],
-    imagesUrl: 'thumbs/_selin.json'
+    imagesElement: 'selin-images'
   }]
 };

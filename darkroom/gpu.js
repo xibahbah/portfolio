@@ -43,10 +43,6 @@ export class GPU {
     this.vertex = compile(gl, gl.VERTEX_SHADER, vertexSource);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
-    this.copyProgram = this.program(`
-      uniform sampler2D uSource;
-      void main() { color = texture(uSource, uv); }
-    `);
   }
 
   program(body) {
@@ -164,10 +160,6 @@ export class GPU {
       }
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
-
-  copy(texture, target) {
-    this.draw(this.copyProgram, target, { uSource: texture });
   }
 
   dispose() {
