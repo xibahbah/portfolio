@@ -28,8 +28,8 @@ function compile(gl, type, source) {
 export class GPU {
   constructor(canvas) {
     const gl = canvas.getContext('webgl2', {
-      alpha: false, antialias: false, depth: true, stencil: false,
-      premultipliedAlpha: false
+      alpha: false, antialias: true, depth: true, stencil: false,
+      premultipliedAlpha: true
     });
     if (!gl || !(gl.getExtension('EXT_color_buffer_float') ||
                  gl.getExtension('EXT_color_buffer_half_float'))) {
@@ -37,6 +37,9 @@ export class GPU {
     }
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
+    this.maxAnisotropy = this.anisotropy
+      ? Math.min(8, gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
     this.targets = new Set();
     this.programs = new Set();
     this.quad = gl.createVertexArray();

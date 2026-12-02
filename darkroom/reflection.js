@@ -1,3 +1,4 @@
+import { grain, lighting } from './atmosphere.js';
 import { PRINT, REFLECTION, WATER } from './config.js';
 
 // Reflect the scene in world space before projecting it through the real
@@ -37,6 +38,8 @@ const waterFragment = `
   uniform float uTime, uLight;
   uniform vec4 uWakes[6];
   uniform sampler2D uMirror;
+  ${grain}
+  ${lighting}
 
   vec2 hash2(vec2 p) {
     vec3 h = fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
@@ -50,9 +53,9 @@ const waterFragment = `
                mix(hash2(c+vec2(0,1)), hash2(c+vec2(1,1)), s.x), s.y)*2.0-1.0;
   }
   vec2 waveOffset() {
-    vec2 p = surface*vec2(1.38, 3.75);
-    vec2 n = (2.0*noise(p+vec2(0.075,-0.085)*uTime) +
-              noise(2.0*p.yx + vec2(-0.13,0.10)*uTime + 13.7))/3.0;
+    vec2 p = surface*vec2(1.54, 10.3);
+    vec2 n = (2.0*noise(p+vec2(0.11,-0.26)*uTime) +
+              noise(2.0*p.yx + vec2(-0.38,0.15)*uTime + 13.7))/3.0;
     for (int i=0; i<6; i++) {
       vec4 source = uWakes[i];
       float age = uTime-source.z;
@@ -63,14 +66,18 @@ const waterFragment = `
       float envelope = exp(-front*front*4.7-age*1.2);
       n += delta/max(r,0.015)*sin(front*14.0)*envelope*source.w;
     }
-    return float(${WATER.ripple})*n*vec2(1.0,0.65);
+    return float(${WATER.ripple})*n*vec2(1.0,0.40);
   }
   void main() {
     vec3 toEye = uEye-vec3(surface.x,float(${WATER.height}),surface.y);
     float distanceToEye = length(toEye);
     float reach = 1.0-smoothstep(7.8,float(${WATER.far}),distanceToEye);
+    float toHorizon = abs(toEye.z-float(${WATER.far}))/max(0.0001,fwidth(toEye.z));
+    float line = float(${WATER.horizon}) *
+      (1.0-smoothstep(0.0,1.75*uPixel.y*uResolution.y,toHorizon));
+    vec3 base = vec3(0.012+grain(uTime)+line);
     if (reach <= 0.0) {
-      color = vec4(uLight*uLitBackground,1);
+      color = vec4(mix(base,uLitBackground,uLight),1);
       return;
     }
     vec2 coord = gl_FragCoord.xy/uResolution + waveOffset();
@@ -86,9 +93,22 @@ const waterFragment = `
       mirror += .12*(texture(uMirror,coord+offset).rgb + texture(uMirror,coord-offset).rgb);
     }
     float cosTheta = clamp(toEye.y/distanceToEye,0.0,1.0);
-    float fresnel = 0.55 + 0.45*pow(1.0-cosTheta,5.0);
+    float fresnel = 0.70 + 0.30*pow(1.0-cosTheta,5.0);
     vec3 reflected = mirror*float(${WATER.brightness})*fresnel*reach;
-    color = vec4(mix(reflected,uLitBackground,uLight),1);
+    // Soft pools sit directly under and a little in front of each print.
+    // They and the horizon are confined to this plane by the depth buffer.
+    vec3 spill = vec3(0);
+    for (int i=0; i<sources; i++) {
+      float width = uPanel[i].w;
+      if (width<=0.0) continue;
+      vec2 delta = surface - uPanel[i].xz - vec2(0,0.20);
+      vec2 q = delta / vec2(width*0.75,0.38+0.28*width);
+      spill += uColor[i].rgb*uColor[i].a*exp(-1.9*dot(q,q));
+    }
+    // Reserve contrast under the footer without a DOM overlay on any photo.
+    float footer = smoothstep(24.0,108.0,gl_FragCoord.y/(uResolution.y*uPixel.y));
+    vec3 water = base + mix(0.22,1.0,footer)*(reflected + float(${WATER.spill})*spill*reach);
+    color = vec4(mix(water,uLitBackground,uLight),1);
   }
 `;
 
@@ -121,7 +141,7 @@ export class Reflection {
     if (p && Math.hypot(p[0]-eye[0],p[2]-eye[2]) < WATER.far) {
       const travel = this.lastTouch ? Math.hypot(p[0]-this.lastTouch[0],p[2]-this.lastTouch[1]) : 0.5;
       if (!this.lastTouch || time-this.touchTime > (travel>0.065 ? 0.18 : 0.70)) {
-        this.disturb(p[0],p[2],time,Math.min(1.5,0.48+1.4*travel));
+        this.disturb(p[0],p[2],time,Math.min(2.0,0.78+1.7*travel));
         this.lastTouch = [p[0],p[2]];
         this.touchTime = time;
       }
@@ -129,12 +149,12 @@ export class Reflection {
     // Emit at the leading edge of the wake in the visible water. Once
     // deposited, each wave stays fixed in the world as the camera passes.
     if (Math.abs(cameraSpeed)>0.12 && time-this.wakeTime>0.28) {
-      this.disturb(eye[0],eye[2]-4.9,time,Math.min(1.35,Math.abs(cameraSpeed)*0.24));
+      this.disturb(eye[0],eye[2]-4.9,time,Math.min(1.85,Math.abs(cameraSpeed)*0.40));
       this.wakeTime = time;
     }
   }
 
-  draw(scene, drawMirrors) {
+  draw(scene, drawMirrors, sources) {
     if (!this.plane || scene.light>=1) return;
     const {gl} = this.gpu;
     const width = Math.max(1,Math.ceil(gl.drawingBufferWidth/2));
@@ -161,7 +181,7 @@ export class Reflection {
     }
     this.updateWakes(scene);
     this.gpu.draw(this.plane,null,{
-      uMirror: this.target.texture, uEye: scene.eye, uViewProjection: scene.viewProjection,
+      ...sources, uMirror: this.target.texture, uEye: scene.eye, uViewProjection: scene.viewProjection,
       uWidth: 2*WATER.far*Math.max(1,1/scene.viewProjection[0]),
       uResolution: [gl.drawingBufferWidth,gl.drawingBufferHeight], uPixel: [1/scene.width,1/scene.height],
       uTime: scene.reduced ? 0 : scene.time, 'uWakes[0]': this.wakes,

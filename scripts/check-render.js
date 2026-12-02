@@ -108,7 +108,7 @@ async function run() {
 
     await solid('green','#00ff41'); await solid('orange','#c34011'); await solid('black','#000000');
     size(640,640); scene.selectedId = null; scene.focus = 0; developer.select(null);
-    panel = {...panel,id:'orange',width:1.5,height:1.5,aspect:1,focus:0};
+    panel = {...panel,id:'orange',width:1.5,height:1.5,aspect:1,focus:0,opened:true};
     const green = {...panel,id:'green',width:12,height:12,model:identity()};
     green.model[14] = -2;
     const black = {...panel,id:'black'};
@@ -117,9 +117,27 @@ async function run() {
     const rgba = new Uint8Array(640*640*4);
     gl.readPixels(0,0,640,640,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     let leaks = 0;
-    for (let i=0;i<rgba.length;i+=4) if (rgba[i]||rgba[i+1]||rgba[i+2]) leaks++;
-    result('Opaque front panel · 409,600 pixels', leaks===0,
+    // Exclude the two-pixel antialias transition at the outer border.
+    for (let y=2;y<638;y++) for (let x=2;x<638;x++) {
+      const i=4*(640*y+x);
+      if (rgba[i]||rgba[i+1]||rgba[i+2]) leaks++;
+    }
+    result('Opaque front panel · 404,496 interior pixels', leaks===0,
       leaks+' nonblack pixels with a green panel and moving specks behind black.');
+
+    const original = [195,64,17];
+    const luma = .2126*195 + .7152*64 + .0722*17;
+    const field = [];
+    for (const mix of [0,.3,1]) {
+      panel.opened = mix === 1;
+      panel.leak = panel.opened ? 0 : mix;
+      draw([panel]);
+      const value = sample(320,320);
+      const expected = original.map(channel => Math.round(luma + (channel-luma)*mix));
+      field.push({mix, value, expected, error:delta(value,expected)});
+    }
+    result('Neutral, hover and remembered color', field.every(p => p.error <= 1),
+      JSON.stringify(field,null,2));
 
     const distances = [[2.1,1],[3,1],[6,.625],[9,.25],[11.5,.125],[14,0],[15,0]];
     const rows = ['Distance    Expected RGB    GPU RGB'];
@@ -132,6 +150,53 @@ async function run() {
       rows.push([distance,expected.join(','),actual.join(',')].join('    '));
     }
     result('Distance gain · 7 distances',error<=1,rows.join('\n'));
+    // A one-pixel alternating texture should average to mid-gray during
+    // oblique minification. Look for unstable patterns and hard silhouettes.
+    const checker = document.createElement('canvas');
+    checker.width = checker.height = 1024;
+    const ctx = checker.getContext('2d'), pixels = ctx.createImageData(1024,1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const texel = i/4;
+      const tone = ((texel ^ (texel >> 10)) & 1) * 255;
+      pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = tone;
+      pixels.data[i+3] = 255;
+    }
+    ctx.putImageData(pixels,0,0);
+    await solid('white','#fff');
+    renderer.setPhoto('checks',checker);
+    scene.eye[2] = 2.1;
+    for (const dpr of [1,2]) {
+      const n = 320*dpr, m = panel.model;
+      size(n,n);
+      scene.width = scene.height = 320;
+      const edge = new Uint8Array(n*4), patch = new Uint8Array(16*16*4);
+      let shaded = 0, lowest = 255, highest = 0;
+      for (let i=0; i<24; i++) {
+        const yaw = (61+i/4)*Math.PI/180, roll = .10+i*.008;
+        m[0]=Math.cos(yaw)*Math.cos(roll); m[1]=Math.cos(yaw)*Math.sin(roll);
+        m[2]=-Math.sin(yaw); m[4]=-Math.sin(roll); m[5]=Math.cos(roll);
+        m[12]=i*.0006;
+        panel.id = 'white';
+        draw([panel]);
+        gl.readPixels(0,n/2,n,1,gl.RGBA,gl.UNSIGNED_BYTE,edge);
+        for (let x=1; x<n-1; x++) {
+          const v = edge[4*x];
+          if (v>15 && v<245 && Math.abs(edge[4*x-4]-edge[4*x+4])>80) shaded++;
+        }
+        panel.id = 'checks';
+        draw([panel]);
+        gl.readPixels(n/2-8,n/2-8,16,16,gl.RGBA,gl.UNSIGNED_BYTE,patch);
+        for (let j=0; j<patch.length; j+=4) {
+          lowest = Math.min(lowest,patch[j]); highest = Math.max(highest,patch[j]);
+        }
+      }
+      const aa = gl.getParameter(gl.SAMPLES);
+      result('Rotating edges and minified checks · DPR '+dpr,
+        aa>1 && shaded>=24 && lowest>=124 && highest<=131,
+        'MSAA '+aa+' samples. Anisotropy '+gpu.maxAnisotropy+'×. '+
+        shaded+' intermediate edge pixels over 24 poses. '+
+        'Checker luminance '+lowest+'–'+highest+'/255.');
+    }
     const err = gl.getError();
     result('WebGL error state',err===gl.NO_ERROR,'WebGL error code '+err);
     status.textContent = (passed===total?'PASS':'FAIL')+' · '+passed+' of '+total+' checks passed.';

@@ -1,13 +1,21 @@
-// The field always shows the complete collection in color. Only the visitor's
-// travel position survives a reload. Each opening starts its own color wash.
-const key = 'keithgong.fabric.travel.v1';
+import { KEEP_COLOR_AFTER_OPEN } from './config.js';
+
+// Position and developed IDs belong to this tab. Never persist a liquid mask.
+const key = 'keithgong.gallery.v2';
 export function restoreField(field) {
   try {
-    const z = Number(sessionStorage.getItem(key));
-    if (Number.isFinite(z)) field.seek(z);
-  } catch { /* Storage is optional. */ }
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (Number.isFinite(saved?.travel)) field.seek(saved.travel);
+    if (KEEP_COLOR_AFTER_OPEN && Array.isArray(saved?.opened)) {
+      const opened = new Set(saved.opened);
+      for (const print of field.prints) print.opened = opened.has(print.id);
+    }
+  } catch { /* Private browsing or old state. */ }
 }
 
 export function saveField(field) {
-  try { sessionStorage.setItem(key, String(field.travelZ)); } catch { /* Private browsing. */ }
+  try {
+    const opened = field.prints.filter(p => p.opened).map(p => p.id);
+    sessionStorage.setItem(key, JSON.stringify({travel:field.travelZ, opened}));
+  } catch { /* The in-memory field still works. */ }
 }

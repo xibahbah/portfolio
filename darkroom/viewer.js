@@ -85,7 +85,7 @@ export function makeViewer(field, renderer, developer, {wake, fallback}) {
     const {gl, maxTextureSize} = renderer.gpu;
     const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
     if (rasterSource === image && dw === bufferWidth && dh === bufferHeight) return;
-    const cssHeight = selected.fitHeight * field.focal / FIELD.approach;
+    const cssHeight = selected.fitHeight * field.inspectLens / FIELD.approach;
     const width = cssHeight * selected.aspect * dw / field.width;
     const height = cssHeight * dh / field.height;
     const left = (dw-width)/2, top = (dh-height)/2;

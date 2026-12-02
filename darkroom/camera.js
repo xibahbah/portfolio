@@ -1,11 +1,11 @@
 import { WATER } from './config.js';
 
 export const FIELD = {
-  spacing: 1.8, jitter: 0.4, height: 1.5, seed: 342,
-  fov: 38, focus: 3.2, approach: 2.1, parallax: 0.25,
+  spacing: 1.3, height: 1, ahead: 6, seed: 342,
+  fov: 38, focus: 3.65, approach: 2.1, parallax: 0.10,
   travelRate: 6, flightRate: 9, nextRate: 11, rackRate: 11,
   currentRadius: 1.2, near: 0.08, far: 80, tilt: 4, eyeHeight: 0.2,
-  low: -0.9, high: 1.1, twist: 3
+  low: WATER.height + 0.15, high: 1.1, twist: 3
 };
 const rad = Math.PI / 180;
 const tilt = FIELD.tilt * rad, c = Math.cos(tilt), s = Math.sin(tilt);
@@ -16,7 +16,7 @@ const mix = (a, b, t) => (1 - t) * a + t * b;
 // Camera-space near culling shared with the draw pass. Keep the selected
 // artwork's line of sight clear during approach, including on a curved flight.
 export function panelNear(p, depth, focusDistance, focus) {
-  return depth > Math.max(FIELD.near, (focusDistance + 0.35) * Math.max(0,focus - p.focus));
+  return p.visible !== false && depth > Math.max(FIELD.near, (focusDistance + 0.35) * Math.max(0,focus - p.focus));
 }
 
 // Exact critically damped step, including velocity on a change of target.
@@ -46,15 +46,14 @@ function sheets(frames) {
   const signed = () => random() * 2 - 1;
   return frames.map((frame, index) => {
     const side = index % 2 ? 1 : -1;
-    // Separate the three opening sheets in perspective. Farther down the
-    // path the same alternating weave is looser. Adjacent z gaps are >= 1.
+    // Give each section heading a little extra headroom under its neighbor.
+    const lift = frames[index-1]?.section ? 0.365 : 0;
+    const gap = Math.max(lift,0.27 + 0.065*signed());
     return {
-      ...frame, index, side,
-      z: -(index * FIELD.spacing + (index ? FIELD.jitter * signed() : 0)),
-      across: [0.76, 0.92, 0.15][index] ?? 0.35 + 0.65 * random(),
-      rise: [0.17, 0.55, -0.94][index] ?? signed(),
-      yaw: -side * (8 + 17 * random()) * rad,
-      pitch: signed() * 8 * rad, roll: signed() * 6 * rad,
+      ...frame, index, side, slot: index, opened: false, leak: 0, visible: false,
+      z: -index * FIELD.spacing, gap, across: signed(),
+      yaw: -side * (5 + 10 * random()) * rad,
+      pitch: signed() * 4 * rad, roll: signed() * 3 * rad,
       phase: random() * Math.PI * 2, phase2: random() * Math.PI * 2,
       model: new Float32Array(16), focus: 0, sway: 1,
       // Larger sheets take longer to push through the water. Two separate
@@ -121,7 +120,7 @@ export class Field {
     this.focused = null;
     this.nearest = this.prints[0];
     this.travelZ = 0;
-    this.shownTravel = 0;
+    this.lane = 0;
     this.eye = [0, FIELD.eyeHeight, FIELD.focus];
     this.camera = this.eye.map(x => new Spring(x));
     this.matrix = new Float32Array(16);
@@ -136,29 +135,44 @@ export class Field {
   resize(width, height) {
     this.width = width;
     this.height = height;
-    // Use 38 degrees across the shorter edge to keep both sides of the
-    // path reachable on phones. Weave vertically on narrow windows.
-    this.focal = Math.min(width, height) / (2 * Math.tan(FIELD.fov * rad / 2));
-    const tall = clamp((1.25 - width / height) / 0.75);
-    this.fieldShift = -0.23 * tall;
-    this.shift = this.fieldShift;
-    this.lens = [2*this.focal/width, 2*this.focal/height];
-    const rangeX = Math.min(2.36, 0.69 * width / Math.min(width, height));
-    const rangeY = Math.min(1.04, 0.65 * height / Math.min(width, height));
+    // An off-axis field lens sets the horizon without tilting the panel
+    // tops into the header. Leave the lower part of the frame for water.
+    const portrait = clamp((1.05 - width/height) / 0.55);
+    this.inspectLens = Math.min(width,height)/(2*Math.tan(FIELD.fov*rad/2));
+    const horizon = Math.max(90, height*(0.19 + 0.15*portrait));
+    this.fieldLens = Math.min(1.13*height, 1.22*width, Math.max(1,(height-70-horizon)*1.94));
+    this.tier = .15*clamp((this.fieldLens/width - .84)/.20);
+    this.fieldShift = 1 - 2*(horizon + this.fieldLens*Math.tan(tilt))/height;
+    this.lens = [0,0];
     for (const p of this.prints) {
-      const x = [0.48, 0.85, 0.95][p.index] ?? p.across;
-      const y = [0.99, -1, -0.52, 0.90][p.index] ?? -p.side * p.across;
-      // Leave room above the water for the entire tilted photograph.
-      p.fieldHeight = mix(FIELD.height, Math.min(1.22, 1.80/p.aspect), tall);
-      // Wide panels sit farther from the camera path so that passing one
-      // cannot completely cover the next work in a narrow window.
-      p.x = p.side * Math.max(rangeX * mix(p.across,x,tall), 0.45*p.fieldHeight*p.aspect);
-      p.fitHeight = Math.min(1.99, Math.min(height * 0.78, width * 0.92 / p.aspect)
-                         * FIELD.approach / this.focal);
-      const margin = 0.5*p.fieldHeight + 0.04;
-      p.y = clamp(0.1 + rangeY * mix(p.rise, y, tall), FIELD.low+margin, FIELD.high-margin);
-      const fitHalf = 0.5*c*p.fitHeight;
-      p.inspectY = clamp(p.y, FIELD.low+fitHalf, FIELD.high-fitHalf);
+      p.y = WATER.height + p.gap + FIELD.height/2;
+      // Leave room for stacked mobile credits and controls under a film.
+      const margin = width > 700 ? 80 : p.item?.video ? 116 : 88;
+      const fit = Math.min(height*0.78,Math.max(height*0.36,height-2*margin));
+      p.fitHeight = Math.min(1.99, Math.min(fit, width*0.92/p.aspect)
+                             * FIELD.approach / this.inspectLens);
+      p.inspectY = Math.max(p.y, FIELD.low + 0.5*c*p.fitHeight);
+    }
+  }
+
+  // Each panel occupies one place in the collection. As it leaves the
+  // foreground it slides outside the frustum, then re-enters at the far
+  // end of the lane. The last stop therefore has a background too.
+  layout() {
+    const n = this.prints.length;
+    const front = FIELD.focus - this.lane;
+    for (const p of this.prints) {
+      const t = (p.index - this.lane/FIELD.spacing + 1 + n) % n - 1;
+      p.slot = t;
+      p.visible = t > -1 && t < FIELD.ahead;
+      const exit = clamp(-t);
+      const depth = FIELD.focus + (t < 0 ? -0.52*(1-Math.exp(2.5*t)) : FIELD.spacing*t);
+      const span = this.width*depth/this.fieldLens;
+      const spread = 0.213*clamp(1-t/6)**1.4 + 0.005 + 0.012*p.across;
+      const gap = Math.min(spread,0.45 - p.aspect/span);
+      const clear = exit*exit*(3-2*exit);
+      p.x = p.side*(0.5*p.aspect + span * mix(gap,0.64,clear));
+      p.z = front - depth;
     }
   }
 
@@ -168,7 +182,7 @@ export class Field {
 
   seek(position) {
     this.travel(position - this.travelZ);
-    this.shownTravel = this.travelZ;
+    this.lane = this.travelZ;
     this.camera[2].value = this.eye[2] = FIELD.focus - this.travelZ;
     this.camera[2].speed = 0;
   }
@@ -178,7 +192,14 @@ export class Field {
     const previous = this.focused;
     this.rate = previous ? FIELD.nextRate : FIELD.flightRate;
     this.arc = previous ? 0.28 * Math.sign(print.index - previous.index) : 0;
-    if (previous) this.travelZ = print.index * FIELD.spacing;
+    if (previous) {
+      // A wrap between first and last should be a one-station flight.
+      const period = this.prints.length*FIELD.spacing;
+      const stop = print.index*FIELD.spacing;
+      const cycles = Math.round((this.camera[2].value - FIELD.approach + stop)/period);
+      this.camera[2].value -= cycles*period;
+      this.travelZ = this.lane = stop;
+    }
     this.focused = print;
     this.settled = false;
   }
@@ -195,7 +216,6 @@ export class Field {
     const pointer = reduced ? null : scene.pointer;
     this.time = scene.time;
     // Explicit reduced motion cuts directly between stationary camera stops.
-    this.shownTravel = reduced ? Math.round(this.travelZ/FIELD.spacing)*FIELD.spacing : this.travelZ;
     const p = this.focused;
     const snap = reduced || scene.light === 1;
     for (const print of this.prints) {
@@ -205,12 +225,17 @@ export class Field {
     scene.focusDistance = mix(FIELD.focus, FIELD.approach, scene.focus);
     const px = pointer ? clamp(pointer.x / this.width * 2 - 1, -1, 1) : 0;
     const [x, y, z] = this.camera;
+    if (!p) {
+      this.lane = reduced ? Math.round(this.travelZ/FIELD.spacing)*FIELD.spacing :
+        mix(this.travelZ,this.lane,Math.exp(-FIELD.travelRate*dt));
+      if (Math.abs(this.travelZ-this.lane) < 1e-5) this.lane = this.travelZ;
+    }
+    this.layout();
     if (p || scene.focus) {
-      z.to(p ? p.z + c*FIELD.approach : FIELD.focus - this.shownTravel, this.rate, dt, snap);
+      z.to(p ? p.z + c*FIELD.approach : FIELD.focus-this.lane,this.rate,dt,snap);
     } else {
-      const target = FIELD.focus - this.shownTravel;
-      z.value = mix(target, z.value, snap ? 0 : Math.exp(-FIELD.travelRate * dt));
-      z.speed = FIELD.travelRate * (target - z.value);
+      z.value = FIELD.focus-this.lane;
+      z.speed = FIELD.travelRate*(this.lane-this.travelZ);
     }
     // Bend the path perpendicular to lateral travel on keyboard moves.
     const bow = p ? this.arc * Math.sin(Math.PI * p.focus) ** 2 : 0;
@@ -220,6 +245,9 @@ export class Field {
     this.settled = !!p && p.focus === 1
       && x.value === p.x && y.value === p.inspectY + s*FIELD.approach && z.value === p.z + c*FIELD.approach;
     this.shift = this.fieldShift * (1-scene.focus);
+    this.focal = mix(this.fieldLens,this.inspectLens,scene.focus);
+    this.lens[0] = 2*this.focal/this.width;
+    this.lens[1] = 2*this.focal/this.height;
     scene.eye = this.eye;
     scene.right = right;
     scene.up = up;
@@ -231,13 +259,26 @@ export class Field {
     scene.viewProjection = this.projectMatrix();
     const ray = pointer && !p ? this.ray(pointer.x, pointer.y) : null;
     scene.waterPointer = this.intersectWater(ray);
-    let closest = Infinity;
+    for (const print of this.prints) this.move(print, ray, dt, reduced);
+    this.nearest = p || this.prints[Math.round(this.lane/FIELD.spacing)];
+    scene.hit = scene.pointer ? this.pick(scene.pointer.x,scene.pointer.y) : null;
     for (const print of this.prints) {
-      this.move(print, ray, dt, reduced);
-      const gap = Math.abs(print.z - z.value + FIELD.focus);
-      if (gap < closest) { this.nearest = print; closest = gap; }
+      let color = 0;
+      if (!p && scene.pointer && print.visible) {
+        // Favor the frontmost work in an overlap. In open space proximity
+        // fades continuously to zero over a short distance from each edge.
+        if (scene.hit) color = scene.hit.print === print ? 0.30 : 0;
+        else {
+          const at = this.project(print);
+          const scale = this.focal / Math.max(2.8,this.eye[2]-print.z);
+          const dx = Math.max(0,Math.abs(at.x-scene.pointer.x)/scale - print.width/2);
+          const dy = Math.max(0,Math.abs(at.y-scene.pointer.y)/scale - print.height/2);
+          const k = clamp(1-Math.hypot(dx,dy)/0.42);
+          color = 0.30*k*k*(3-2*k);
+        }
+      }
+      print.leak = reduced ? color : mix(color,print.leak,Math.exp(-9*dt));
     }
-    if (this.focused) this.nearest = this.focused;
   }
 
   move(p, ray, dt, reduced) {
@@ -265,17 +306,22 @@ export class Field {
     const trailing = clamp(p.pushX.speed*0.54 + p.pushY.speed*0.27, -0.12,0.12);
     p.lag[0] = p.hemL.to(0.052*drift + wash + trailing, 1.75/mass, dt, reduced, false);
     p.lag[1] = p.hemR.to(0.059*cross + wash - trailing, 2.15/mass, dt, reduced, false);
-    p.height = mix(p.fieldHeight, p.fitHeight, p.focus);
+    p.height = mix(FIELD.height, p.fitHeight, p.focus);
     p.width = p.height * p.aspect;
     p.sway = reduced ? 0 : free;
     const m = p.model;
-    pose(m, p.x + cx*free, mix(p.y+cy, p.inspectY, p.focus), p.z + 0.0105*drift*free,
-      mix(p.pitch - cy,-tilt,p.focus), (p.yaw + turn + cx)*free, (p.roll + turn + 0.5*cx)*free);
+    // On narrow screens set the two nearest prints a little lower and
+    // the distant ones higher. Wide works can then pass without hiding
+    // the ones behind them. The bounds below still apply to every edge.
+    const tier = this.tier*clamp(p.slot-2,-1,1);
+    pose(m, p.x + cx*free, mix(p.y+cy+tier, p.inspectY, p.focus), p.z + 0.0105*drift*free,
+      mix(p.pitch - cy,-tilt,p.focus), (p.yaw + turn + cx)*free, clamp(p.roll + turn + 0.5*cx,-0.11/p.width,0.11/p.width)*free);
     // Bound all four corners, the tilted local axes, and the maximum flex.
     const bendMax = p.sway * (0.032 + Math.max(Math.abs(p.lag[0]),Math.abs(p.lag[1]))*0.5
                   + 0.5*p.width*Math.tan(FIELD.twist*rad));
     const span = 0.5*(Math.abs(m[1])*p.width + Math.abs(m[5])*p.height) + Math.abs(m[9])*bendMax;
-    m[13] = clamp(m[13], FIELD.low+span, FIELD.high-span);
+    const upper = WATER.height + 0.40 + Math.abs(m[5])*p.height - span;
+    m[13] = clamp(m[13], FIELD.low+span, mix(upper,FIELD.high-span,p.focus));
   }
 
   projectMatrix() {

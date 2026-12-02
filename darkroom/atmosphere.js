@@ -1,11 +1,25 @@
+import { FIELD } from './camera.js';
 import { PRINT, SPACE } from './config.js';
 
+// These functions are included in the space and water programs only.
+export const grain = `
+  float grain(float t) {
+    vec3 p = fract(vec3(gl_FragCoord.xy, floor(t*18.0))*vec3(.1031,.1030,.0973));
+    p += dot(p, p.yzx + 33.33);
+    return float(${SPACE.grain})*(2.0*fract((p.x+p.y)*p.z)-1.0);
+  }
+`;
+export const lighting = `
+  const int sources = ${FIELD.ahead+1};
+  uniform vec4 uPanel[sources], uColor[sources];
+`;
 const background = `
-  uniform float uLight;
+  uniform float uLight, uTime;
+  ${grain}
   void main() {
     float corner = smoothstep(0.0, 0.707107, length(uv - 0.5));
     vec3 dark = vec3((5.0/255.0) * (1.0 - 0.03 * corner));
-    color = vec4(mix(dark, vec3(${PRINT.litBackground}), uLight), 1.0);
+    color = vec4(mix(dark + grain(uTime), vec3(${PRINT.litBackground}), uLight), 1.0);
   }
 `;
 
@@ -16,6 +30,7 @@ const points = `#version 300 es
   uniform float uTime, uLight;
   out vec2 uv;
   out float alpha;
+  ${lighting}
   vec3 hash3(float seed) {
     vec3 p = fract(seed * vec3(.1031, .1030, .0973));
     p += dot(p, p.yxz + 33.33);
@@ -32,7 +47,13 @@ const points = `#version 300 es
     gl_Position = uViewProjection * vec4(world,1);
     gl_PointSize = mix(1.0, 2.0, rnd.x);
     vec3 edge = min(box, span-box);
-    alpha = mix(0.08,0.25,rnd.y) * (1.0-uLight)
+    float proximity = 0.0;
+    for (int i=0; i<sources; i++) {
+      vec3 delta = abs(world - uPanel[i].xyz);
+      delta.xy = max(vec2(0),delta.xy-vec2(uPanel[i].w,1.0)*0.5);
+      proximity = max(proximity,uColor[i].a*(1.0-smoothstep(0.0,1.0,length(delta))));
+    }
+    alpha = mix(0.06 + 0.07*rnd.y,0.25,proximity) * (1.0-uLight)
       * smoothstep(0.0,0.35,min(edge.x,min(edge.y,edge.z)));
     uv = vec2(0);
   }
@@ -54,14 +75,14 @@ export class Atmosphere {
     this.particles = gpu.program(speck,points);
   }
 
-  draw(scene) {
+  draw(scene,sources) {
     const {gl} = this.gpu;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.depthMask(true);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    this.gpu.draw(this.background, null, {uLight: scene.light});
+    this.gpu.draw(this.background, null, {uLight: scene.light, uTime:scene.reduced ? 0 : scene.time});
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     if (scene.light >= 1) return;
@@ -71,7 +92,7 @@ export class Atmosphere {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.gpu.draw(this.particles, null, {
-      uViewProjection:scene.viewProjection, uEye:scene.eye, uLight:scene.light,
+      ...sources, uViewProjection:scene.viewProjection, uEye:scene.eye, uLight:scene.light,
       uTime:scene.reduced ? 0 : scene.time, uScreen:[gl.drawingBufferWidth,gl.drawingBufferHeight]
     }, gl.POINTS, 1, SPACE.particles);
     gl.disable(gl.BLEND);

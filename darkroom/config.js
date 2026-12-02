@@ -1,5 +1,6 @@
 export const SPACE = {
   blur: 3,
+  grain: 0.015,
   particles: 400,
   slowFrameMs: 20,
   slowSeconds: 2
@@ -7,8 +8,9 @@ export const SPACE = {
 
 // Opaque panels always cover the entire photograph, including pure black.
 export const ALPHA_FROM_LUMA = false;
+export const KEEP_COLOR_AFTER_OPEN = true;
 export const REFLECTION = true;
-export const WATER = {height: -1.4, brightness: 0.35, ripple: 0.012, far: 10};
+export const WATER = {height: -1.4, brightness: 0.55, ripple: 0.02, spill: 0.12, horizon: 0.04, far: 10};
 
 export const VIEW = {
   maxDpr: 2,

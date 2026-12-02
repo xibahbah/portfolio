@@ -51,7 +51,12 @@ export function bindInput(field, viewer, developer, scene) {
     end();
     if (viewer.selected !== panel) return;
     if (panel && hit?.print !== panel && !moved) viewer.go(null);
-    else if (!panel && !moved && hit) viewer.go(hit.print);
+    else if (!panel && !moved && hit) {
+      viewer.go(hit.print);
+      // The mask clock is paused throughout the flight. Preserve the point
+      // on the bent surface as the first drop in the opened view.
+      developer.paint(hit.u, hit.v);
+    }
   });
   surface.addEventListener('pointercancel', end);
   surface.addEventListener('lostpointercapture', end);

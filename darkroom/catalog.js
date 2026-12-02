@@ -169,13 +169,47 @@ async function loadThumbnail(item, longSide) {
   return {bitmap, aspect};
 }
 
+// Estimate the hue of the light reflected on the water. This sampling never
+// changes the photo texture. Preserve gray palettes and ignore black backgrounds.
+function paletteSampler() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 16;
+  const ctx = canvas.getContext('2d', {willReadFrequently:true});
+  return bitmap => {
+    if (!ctx) return [1,1,1];
+    ctx.clearRect(0,0,16,16);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap,0,0,16,16);
+    const {data} = ctx.getImageData(0,0,16,16);
+    const bins = new Map();
+    let best = [0,0,0,0];
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i+1], b = data[i+2];
+      if (data[i+3] < 128 || .2126*r + .7152*g + .0722*b < 16) continue;
+      const weight = 24 + Math.max(r,g,b) - Math.min(r,g,b);
+      const key = (r>>5)*64 + (g>>5)*8 + (b>>5);
+      const bin = bins.get(key) || [0,0,0,0];
+      bin[0] += weight; bin[1] += weight*r; bin[2] += weight*g; bin[3] += weight*b;
+      bins.set(key,bin);
+      if (bin[0] > best[0]) best = bin;
+    }
+    const peak = Math.max(best[1],best[2],best[3]);
+    return peak ? best.slice(1).map(c => c / peak) : [1,1,1];
+  };
+}
+
 // Upload each thumbnail once. Release its decoded bitmap before requesting another.
 export async function loadPrints(renderer) {
   const catalog = await getCatalog();
   const frames = catalog.flatMap(series => {
     if (!series.images.length) throw Object.assign(new Error('Empty gallery'), {page: series.page});
-    return series.images.map(item => ({id: item.id, item, series, aspect: 1}));
+    const section = series.id === 'selin' ? 'SELIN MAGAZINE — SEPTEMBER 2025'
+      : series.id === 'commercial' ? 'DITTO' : series.title.toUpperCase();
+    return series.images.map((item, i) => ({
+      id:item.id, item, series, section:i === 0 ? section : '', aspect:1, dominant:[1,1,1]
+    }));
   });
+  const sample = paletteSampler();
   let next = 0;
   async function load() {
     while (next < frames.length) {
@@ -185,6 +219,7 @@ export async function loadPrints(renderer) {
         try {
           renderer.setPhoto(frame.id, bitmap);
           frame.aspect = aspect;
+          frame.dominant = sample(bitmap);
         } finally {
           bitmap.close();
         }
